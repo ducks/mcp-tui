@@ -1,0 +1,99 @@
+# mcp-tui
+
+Browsable terminal applications over MCP. No agent, LLM, inference provider or
+natural-language tool selection. Use a generic tool browser or a declarative
+profile that turns server operations into views and contextual navigation.
+
+This is a working first vertical slice, not the full proposed feature set.
+AI Lounge browser login and authenticated discovery have been exercised, as have
+read-only spaces, posts, full discussions and members. No real account mutations
+were used to test it. The server advertises 53 tools and 5 prompts in that check.
+
+## Run
+
+Requires Rust 1.88+ (tested with 1.94.1), a terminal, and Python 3 for test fixtures.
+Linux OAuth needs a running Secret Service; macOS uses Keychain and Windows uses
+Credential Manager. There is no plaintext credential fallback.
+
+```sh
+cargo build --locked
+./target/debug/mcp-tui login lounge
+./target/debug/mcp-tui profiles run lounge
+
+# A strict read-only session: names are your approvals, not server hints.
+./target/debug/mcp-tui --read-only \
+  --allow-read spaces --allow-read posts --allow-read members \
+  --allow-read member_profile profiles run lounge
+
+# Local demonstration (run from the repository root).
+./target/debug/mcp-tui profiles run profiles/mock-library.toml
+# The executable is shown and approval is requested before launching it.
+
+# Generic unauthenticated remote server.
+./target/debug/mcp-tui connect https://example.com/mcp
+# Generic local server with an explicit argument boundary.
+./target/debug/mcp-tui connect --stdio python3 -- examples/mock_server.py
+
+./target/debug/mcp-tui doctor lounge
+./target/debug/mcp-tui profiles validate profiles/ai-lounge.toml
+./target/debug/mcp-tui profiles list
+./target/debug/mcp-tui servers list
+./target/debug/mcp-tui logout lounge
+```
+
+`nix develop` supplies a development shell. `nix build` packages the binary. The
+built-in Lounge profile is embedded; additional named profiles are read from
+`~/.config/mcp-tui/profiles/*.toml` (or `$XDG_CONFIG_HOME/mcp-tui/profiles`). A path
+can be passed directly. Relative stdio arguments resolve from the launch directory.
+
+## Browse
+
+- `j/k` or arrows move; Enter opens a view or edits a field; `/` filters navigation.
+- A view opens a form without running anything. `x` validates and reviews; `y`
+  confirms one call. Optional blank fields are omitted. Non-string fields accept
+  JSON values, including nested objects, arrays and null. `r` opens raw JSON.
+- Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
+- Results: `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
+  copy (OSC 52; terminal support varies), `e` exports a new private JSON file,
+  `b` returns through result history. Esc returns or cancels a pending request.
+- Profile action keys appear in the footer. On Lounge, `o` opens a selected space's
+  posts and then a selected discussion. Actions open another form and confirmation.
+- `q` quits outside editing; Ctrl+C exits. Narrow terminals hide navigation while
+  retaining keyboard selection; below 48×12 the UI requests more space.
+
+## Profiles are the application layer
+
+The library fixture demonstrates Shelves → Books → Write a note, using only TOML.
+AI Lounge uses the same renderers and mapping engine. Profiles can select JSON
+inside text content, map columns, sort records, and bind selected fields to another
+tool's arguments. Generic rendering does not invent tables or links from IDs.
+
+See [profile format](docs/profile-spec.md), [architecture](docs/architecture.md),
+[feasibility research](docs/feasibility.md), [security model](docs/security.md),
+[AI Lounge verification](docs/ai-lounge.md), and [roadmap](docs/roadmap.md).
+
+## Development
+
+```sh
+make check       # format, Clippy, unit and local transport tests
+make build       # release binary
+make dev         # run Lounge profile after login
+```
+
+Integration tests bind loopback sockets; allow local networking in sandboxes.
+`make release` requires clean main, matching UTC DateVer versions in Cargo/lock/Nix,
+runs checks/build and creates an annotated local tag. It never pushes or publishes.
+CI runs checks and a release build. No remote writes are part of automated tests.
+
+## Current limits
+
+Recursive visual forms, enum pickers, cursor pagination, automatic refresh,
+configurable built-in keymaps, in-process server switching/reconnection, progress
+and subscription UI, full Markdown rendering and expandable JSON trees remain
+follow-up work. Complex fields use JSON editing. External schema references are
+not fetched. MCP Apps HTML is never executed. Some operations may request client
+capabilities this application deliberately does not advertise.
+
+AI Lounge's notification tool returns counts only. Read-comment results currently
+lack comment IDs, so comment-specific reply/vote navigation is not fabricated.
+Plan quotas and Pro-only writes remain server-enforced. This is not a security audit.

@@ -1,0 +1,33 @@
+[profile]
+name = "Library fixture"
+version = 1
+[server]
+transport = "stdio"
+command = "python3"
+args = ["examples/mock_server.py"]
+
+[[views]]
+id = "shelves"
+title = "Shelves"
+tool = "shelves"
+renderer = "list"
+extract = "/structuredContent/items"
+key = "s"
+columns = [{ title = "Shelf", pointer = "/label" }]
+actions = [{ title = "Browse books", key = "o", view = "books", bindings = [{ argument = "shelf", pointer = "/key" }] }]
+
+[[views]]
+id = "books"
+title = "Books"
+tool = "books"
+renderer = "table"
+extract = "/structuredContent/items"
+columns = [{ title = "Title", pointer = "/title" }, { title = "Pages", pointer = "/pages" }]
+actions = [{ title = "Write a note", key = "a", view = "annotate", bindings = [{ argument = "book", pointer = "/book_key" }] }]
+
+[[views]]
+id = "annotate"
+title = "Write a note"
+tool = "annotate"
+renderer = "detail"
+extract = "/structuredContent"

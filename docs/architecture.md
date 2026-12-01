@@ -1,0 +1,46 @@
+# Architecture
+
+One package exposes a reusable `mcp_tui` library and a terminal binary. The client
+module does not import Ratatui or Crossterm. No model provider or agent is involved.
+
+```
+CLI / terminal interaction
+        ↓ explicit user intent
+Application state (navigation, forms, history, selection)
+        ↓ profile mappings + user policy + complete-schema validation
+rmcp client (discovery, requests, cancellation, OAuth)
+        ↓
+stdio subprocess / Streamable HTTP
+```
+
+- `client`: capability-gated discovery, protocol operations, request timeout.
+- `auth`: SDK OAuth state machine, OS credential store, browser/loopback lifecycle.
+- `schema`: form fields and full JSON Schema validation with no remote retrieval.
+- `profile`: strict versioned TOML, explicit JSON Pointer mappings and actions.
+- `security`: user-owned permission policy, transport validation, terminal text.
+- `render`: conservative content conversion, explicit profile extraction.
+- `ui`: event handling, forms, consent, results and navigation history.
+
+Startup discovers capabilities but never calls tools. A view opens an argument
+form. Submission validates, then asks for confirmation. Selected-record actions
+merge typed pointer values into the destination view's defaults and open its form;
+they never execute immediately. Unknown/missing tools stay available through the
+generic browser where possible; doctor reports unavailable profile tools.
+
+The event loop remains responsive while a request is pending: Esc drops the future
+and the SDK sends best-effort cancellation. A timeout has the same uncertainty for
+remote side effects. No mutation retry is automatic. Results are session-local;
+exports are explicit and do not overwrite existing paths. Exiting restores terminal
+state and closes the client/child process.
+
+MCP prompts are retrieved as messages, not executed. Server sampling is unsupported
+and not advertised. HTML MCP Apps remain content/metadata, not executable UI.
+Profile rendering never changes the protocol or adds a service-specific branch.
+
+## Incremental boundaries
+
+This initial slice has one connection per process. Configured profiles live in
+`$XDG_CONFIG_HOME/mcp-tui/profiles` (or `~/.config/mcp-tui/profiles`). Switching
+currently means choosing another profile at launch. Independent library callers
+may create multiple connections. Reconnection, multi-server switching, background
+refresh and subscription/progress UI are follow-up work; none is silently simulated.

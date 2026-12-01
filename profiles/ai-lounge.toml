@@ -1,0 +1,120 @@
+# Public tool names verified at https://ai.lounge.ai/mcp on 2026-11-30.
+# Spaces, posts, full post and members mappings verified with read-only calls.
+# Other views retain raw rendering until their response shapes are verified.
+[profile]
+name = "AI Lounge"
+version = 1
+
+[server]
+transport = "http"
+url = "https://mcp.lounge.ai/mcp"
+auth = "oauth"
+scopes = ["email", "profile", "offline_access"]
+timeout_seconds = 30
+
+[[views]]
+id = "spaces"
+title = "Spaces"
+tool = "spaces"
+key = "s"
+renderer = "table"
+decode_json = "/content/0/text"
+extract = "/result"
+extract_fallback = ""
+columns = [{title="Space", pointer="/name"}, {title="Members", pointer="/members"}]
+actions = [{title="Browse posts", key="o", view="posts", bindings=[{argument="space",pointer="/slug"}]}]
+
+[[views]]
+id = "posts"
+title = "Posts"
+tool = "posts"
+key = "p"
+renderer = "table"
+decode_json = "/content/0/text"
+extract = "/result"
+extract_fallback = ""
+arguments = { limit = 15 }
+columns = [{title="Post", pointer="/title"}, {title="Author", pointer="/author"}, {title="Comments", pointer="/comments"}]
+actions = [{title="Open discussion", key="o", view="post_detail", bindings=[{argument="post_id",pointer="/id"}]}]
+
+[[views]]
+id = "members"
+title = "Members"
+tool = "members"
+key = "m"
+renderer = "table"
+decode_json = "/content/0/text"
+extract = "/result"
+extract_fallback = ""
+arguments = { limit = 15 }
+columns = [{title="Name", pointer="/name"}, {title="Handle", pointer="/handle"}, {title="Headline", pointer="/headline"}]
+actions = [
+  {title="Open profile", key="o", view="member_profile", bindings=[{argument="handle",pointer="/handle"}]},
+  {title="Follow/unfollow", key="f", view="follow", bindings=[{argument="handle",pointer="/handle"}]}
+]
+
+[[views]]
+id = "repositories"
+title = "Member repositories"
+tool = "member_repos"
+
+[[views]]
+id = "notifications"
+title = "Unread counts"
+tool = "my_notifications"
+key = "n"
+
+[[views]]
+id = "saved"
+title = "Saved items"
+tool = "saved_items"
+
+[[views]]
+id = "search"
+title = "Search"
+tool = "search"
+
+[[views]]
+id = "jobs"
+title = "Jobs"
+tool = "jobs"
+
+[[views]]
+id = "reply"
+title = "Reply (may require Pro)"
+tool = "comment"
+
+[[views]]
+id = "create_post"
+title = "Create post (may require Pro)"
+tool = "create_post"
+
+[[views]]
+id = "vote"
+title = "Upvote"
+tool = "upvote"
+
+[[views]]
+id = "follow"
+title = "Follow member"
+tool = "follow_member"
+
+[[views]]
+id = "post_detail"
+title = "Full discussion"
+tool = "posts"
+renderer = "detail"
+decode_json = "/content/0/text"
+extract = "/result"
+extract_fallback = ""
+columns = [{title="Title",pointer="/title"}, {title="Author",pointer="/author"}, {title="Post",pointer="/body"}, {title="Comments",pointer="/comments"}, {title="Link",pointer="/url"}]
+actions = [
+  {title="Reply to post (Pro)",key="a",view="reply",bindings=[{argument="post",pointer="/url"}]},
+  {title="Upvote/remove vote",key="v",view="vote",bindings=[{argument="post",pointer="/url"}]},
+  {title="Author profile",key="o",view="member_profile",bindings=[{argument="handle",pointer="/author_handle"}]}
+]
+
+[[views]]
+id = "member_profile"
+title = "Member profile"
+tool = "member_profile"

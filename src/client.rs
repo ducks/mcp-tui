@@ -1,0 +1,172 @@
+use crate::{profile::Server, security::Policy};
+use anyhow::{Context, Result, bail};
+use rmcp::{
+    ServiceExt,
+    model::{CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams},
+    service::{RoleClient, RunningService},
+    transport::{
+        StreamableHttpClientTransport, TokioChildProcess, auth::AuthClient,
+        streamable_http_client::StreamableHttpClientTransportConfig,
+    },
+};
+use serde_json::{Value, json};
+use std::{process::Stdio, time::Duration};
+
+pub struct Client {
+    service: RunningService<RoleClient, ()>,
+    timeout: Duration,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Catalog {
+    pub info: Value,
+    pub tools: Vec<Value>,
+    pub resources: Vec<Value>,
+    pub templates: Vec<Value>,
+    pub prompts: Vec<Value>,
+}
+impl Client {
+    pub async fn connect(server: &Server, policy: &Policy) -> Result<Self> {
+        server.validate()?;
+        let timeout = Duration::from_secs(server.timeout_seconds);
+        let service = tokio::time::timeout(timeout, async {
+            match server.transport.as_str() {
+                "stdio" => {
+                    if !policy.allow_stdio {
+                        bail!("Launching a local server requires explicit approval");
+                    }
+                    let mut command =
+                        tokio::process::Command::new(server.command.as_deref().unwrap_or_default());
+                    command.args(&server.args).env_clear();
+                    for name in ["PATH", "HOME", "USER", "TMPDIR", "SYSTEMROOT"] {
+                        if let Some(value) = std::env::var_os(name) {
+                            command.env(name, value);
+                        }
+                    }
+                    let (transport, _) = TokioChildProcess::builder(command)
+                        .stderr(Stdio::null())
+                        .spawn()?;
+                    Ok(().serve(transport).await?)
+                }
+                "http" => {
+                    let url = server.url.as_deref().unwrap_or_default();
+                    let http = reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(10))
+                        .build()?;
+                    let config = StreamableHttpClientTransportConfig::with_uri(url.to_owned());
+                    if server.auth == "oauth" {
+                        let mut manager = crate::auth::manager(url).await?;
+                        if !manager.initialize_from_store().await? {
+                            bail!("Sign in first with: mcp-tui login <profile>");
+                        }
+                        Ok(()
+                            .serve(StreamableHttpClientTransport::with_client(
+                                AuthClient::new(http, manager),
+                                config,
+                            ))
+                            .await?)
+                    } else {
+                        Ok(
+                            ().serve(StreamableHttpClientTransport::with_client(http, config))
+                                .await?,
+                        )
+                    }
+                }
+                _ => bail!("Unsupported transport"),
+            }
+        })
+        .await
+        .context("Connection timed out")??;
+        Ok(Self { service, timeout })
+    }
+    pub async fn discover(&self) -> Result<Catalog> {
+        tokio::time::timeout(self.timeout, async {
+            let info = serde_json::to_value(self.service.peer_info())?;
+            let mut catalog = Catalog {
+                info: info.clone(),
+                ..Default::default()
+            };
+            if info.pointer("/capabilities/tools").is_some() {
+                catalog.tools = self
+                    .service
+                    .list_all_tools()
+                    .await?
+                    .into_iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<_, _>>()?;
+            }
+            if info.pointer("/capabilities/resources").is_some() {
+                catalog.resources = self
+                    .service
+                    .list_all_resources()
+                    .await?
+                    .into_iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<_, _>>()?;
+                catalog.templates = self
+                    .service
+                    .list_all_resource_templates()
+                    .await?
+                    .into_iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<_, _>>()?;
+            }
+            if info.pointer("/capabilities/prompts").is_some() {
+                catalog.prompts = self
+                    .service
+                    .list_all_prompts()
+                    .await?
+                    .into_iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<_, _>>()?;
+            }
+            Ok::<_, anyhow::Error>(catalog)
+        })
+        .await
+        .context("Discovery timed out")?
+    }
+    pub async fn call(
+        &self,
+        tool: &Value,
+        args: Value,
+        policy: &Policy,
+        confirmed: bool,
+    ) -> Result<Value> {
+        let name = tool["name"].as_str().context("Tool has no name")?;
+        policy.tool(name, confirmed)?;
+        crate::schema::validate(&tool["inputSchema"], &args)?;
+        let arguments = args
+            .as_object()
+            .context("Tool arguments must be an object")?
+            .clone();
+        let result = tokio::time::timeout(
+            self.timeout,
+            self.service
+                .call_tool(CallToolRequestParams::new(name.to_owned()).with_arguments(arguments)),
+        )
+        .await
+        .context("Request timed out; remote effects may still have occurred")??;
+        Ok(serde_json::to_value(result)?)
+    }
+    pub async fn read(&self, uri: &str) -> Result<Value> {
+        let params = serde_json::from_value::<ReadResourceRequestParams>(json!({"uri":uri}))?;
+        Ok(serde_json::to_value(
+            tokio::time::timeout(self.timeout, self.service.read_resource(params))
+                .await
+                .context("Resource read timed out")??,
+        )?)
+    }
+    pub async fn prompt(&self, name: &str, args: Value) -> Result<Value> {
+        let params = serde_json::from_value::<GetPromptRequestParams>(
+            json!({"name":name,"arguments":args}),
+        )?;
+        Ok(serde_json::to_value(
+            tokio::time::timeout(self.timeout, self.service.get_prompt(params))
+                .await
+                .context("Prompt retrieval timed out")??,
+        )?)
+    }
+    pub async fn close(self) {
+        let _ = self.service.cancel().await;
+    }
+}

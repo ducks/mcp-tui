@@ -1,0 +1,35 @@
+# Roadmap
+
+## First vertical slice
+
+- SDK-backed stdio and HTTP discovery and calls.
+- Basic schema fields plus raw JSON, full validation, user confirmations.
+- Profiles with explicit result extraction, columns, selected-record bindings.
+- Browser OAuth and platform credential persistence.
+- Two independent deterministic services and a real authenticated Lounge check.
+
+## Next: make everyday browsing comfortable
+
+- Verify Lounge response layouts and deepen contextual navigation only where its
+  tools expose the needed operations. Keep account/plan restrictions visible.
+- Recursive forms, enum pickers, multiline editing, explicit unset/null controls.
+- Better text/Markdown and interactive JSON trees; result filtering.
+- Cursor/offset pagination as a constrained, versioned profile feature.
+- Progress and list-change notifications, explicit reconnect and connection switching.
+- User-approved read refresh with rate-limit-aware caching; never automatic writes.
+- Config import for common `mcpServers` JSON as a reviewable operation, not implicit
+  loading of someone else's executable or environment.
+
+## Hardening and release
+
+Mock OAuth server tests for PKCE/state, issuer, refresh, expired consent and keychain
+failure. Exercise actual terminal resizing, narrow layouts, screen readers, Windows
+and macOS credential stores. Add CI evidence, release artifacts and install tooling.
+Only mark MVP complete when the real integration and security gates are demonstrated;
+local fixture tests alone do not satisfy the AI Lounge criterion.
+
+## Future
+
+Community profiles, profile authoring assistance, optional MCP Apps browser host,
+explicit cross-server workflows. No inference, agent orchestration, scraping or
+marketplace in the initial product.
