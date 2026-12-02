@@ -1,5 +1,10 @@
 # Profile format v1
 
+Profiles are external files. Pass a path or install `<name>.toml` under
+`$XDG_CONFIG_HOME/mcp-tui/profiles` (default `~/.config/mcp-tui/profiles`)
+and use its name. There are no reserved service aliases or embedded profiles.
+Login, logout and doctor require the same explicit name or path.
+
 TOML is parsed with unknown fields rejected. Profile files are limited to 256 KiB.
 `profile.version = 1` is the format version, not the app release version.
 

@@ -49,7 +49,7 @@ No background polling or tool auto-execution is enabled. See [public docs](https
 
 ## Reproduce
 
-`cargo run --example discover` prints only advertised tool schemas.
+`cargo run --example discover -- profiles/ai-lounge.toml` prints only advertised tool schemas.
 `cargo run --example lounge_probe` performs the explicit public read-only probes.
 Both require an existing login. Probe output can contain member content: keep it
 private. Captured account responses and credentials are not committed here.

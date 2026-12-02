@@ -46,15 +46,12 @@ enum Command {
         command: Servers,
     },
     Login {
-        #[arg(default_value = "lounge")]
         profile: String,
     },
     Logout {
-        #[arg(default_value = "lounge")]
         profile: String,
     },
     Doctor {
-        #[arg(default_value = "lounge")]
         profile: String,
     },
 }
@@ -69,11 +66,6 @@ enum Servers {
     List,
 }
 fn resolve(name: &str) -> Result<Profile> {
-    if name == "lounge" {
-        let p: Profile = toml::from_str(include_str!("../profiles/ai-lounge.toml"))?;
-        p.validate()?;
-        return Ok(p);
-    }
     let direct = Path::new(name);
     if direct.is_file() {
         return Profile::load(direct);
@@ -91,7 +83,6 @@ fn config_dir() -> PathBuf {
         .join("mcp-tui")
 }
 fn list_profiles() -> Result<()> {
-    println!("lounge\tAI Lounge\thttps://mcp.lounge.ai/mcp");
     let dir = config_dir().join("profiles");
     if dir.is_dir() {
         for entry in std::fs::read_dir(dir)? {
@@ -236,7 +227,7 @@ async fn run() -> Result<()> {
         }
         None => {
             println!(
-                "Choose a profile with: mcp-tui profiles run <name-or-path>\nSign in with: mcp-tui login lounge\n"
+                "Choose a profile with: mcp-tui profiles run <name-or-path>\nSign in with: mcp-tui login <name-or-path>\n"
             );
             return list_profiles();
         }

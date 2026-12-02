@@ -1,7 +1,7 @@
 .PHONY: dev test lint fmt check build release
 
 dev:
-	cargo run --locked -- profiles run lounge
+	cargo run --locked -- $(ARGS)
 test:
 	cargo test --locked
 lint:

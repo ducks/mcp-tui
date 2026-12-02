@@ -17,6 +17,9 @@ Credential Manager. There is no plaintext credential fallback.
 
 ```sh
 cargo build --locked
+# Install an example profile in your user config (once).
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/mcp-tui/profiles"
+cp -n profiles/ai-lounge.toml "${XDG_CONFIG_HOME:-$HOME/.config}/mcp-tui/profiles/lounge.toml"
 ./target/debug/mcp-tui login lounge
 ./target/debug/mcp-tui profiles run lounge
 
@@ -42,9 +45,12 @@ cargo build --locked
 ```
 
 `nix develop` supplies a development shell. `nix build` packages the binary. The
-built-in Lounge profile is embedded; additional named profiles are read from
+application has no built-in service profiles or default service. Named profiles are read from
 `~/.config/mcp-tui/profiles/*.toml` (or `$XDG_CONFIG_HOME/mcp-tui/profiles`). A path
-can be passed directly. Relative stdio arguments resolve from the launch directory.
+can be passed directly, from any directory. Login, logout and doctor require an
+explicit profile name or path. Edit the external TOML and restart; no rebuild is
+needed. Relative stdio arguments resolve from the launch directory.
+Use `make dev ARGS="profiles run <name-or-path>"` during development.
 
 ## Browse
 
