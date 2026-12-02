@@ -20,6 +20,7 @@ use std::io::{IsTerminal, Write};
 
 #[derive(Clone)]
 enum Kind {
+    ToolsGroup,
     Tool(Value),
     Resource(String),
     Prompt(String),
@@ -53,6 +54,7 @@ enum Mode {
 struct App {
     entries: Vec<Entry>,
     selected: usize,
+    tools_expanded: bool,
     filter: String,
     mode: Mode,
     fields: Vec<Field>,
@@ -71,11 +73,24 @@ impl App {
         self.entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.title.to_lowercase().contains(&self.filter.to_lowercase()))
+            .filter(|(_, e)| {
+                let generic_tool = matches!(e.kind, Kind::Tool(_)) && e.view.is_none();
+                let matches_filter = e.title.to_lowercase().contains(&self.filter.to_lowercase());
+                if matches!(e.kind, Kind::ToolsGroup) {
+                    self.filter.is_empty()
+                } else {
+                    matches_filter
+                        && (!generic_tool || self.tools_expanded || !self.filter.is_empty())
+                }
+            })
             .map(|(i, _)| i)
             .collect()
     }
     fn open(&mut self, entry: Entry, args: Value) {
+        if matches!(entry.kind, Kind::ToolsGroup) {
+            self.tools_expanded = !self.tools_expanded;
+            return;
+        }
         self.fields = schema::fields(&entry.schema, &args);
         self.field = 0;
         self.buffer = serde_json::to_string_pretty(&args).unwrap_or_else(|_| "{}".into());
@@ -128,6 +143,16 @@ pub async fn run(
             }
         }
     }
+    if !catalog.tools.is_empty() {
+        entries.push(Entry {
+            title: format!("All tools ({})", catalog.tools.len()),
+            description: "Enter to expand or collapse. Search also finds tools while collapsed."
+                .into(),
+            schema: Value::Null,
+            kind: Kind::ToolsGroup,
+            view: None,
+        });
+    }
     for tool in &catalog.tools {
         entries.push(Entry {
             title: format!("Tool · {}", tool["name"].as_str().unwrap_or("?")),
@@ -179,6 +204,7 @@ pub async fn run(
     let mut app = App {
         entries,
         selected: 0,
+        tools_expanded: false,
         filter: String::new(),
         mode: Mode::Browse,
         fields: vec![],
@@ -273,6 +299,7 @@ async fn event_loop(
                         draw(terminal,app,title,policy.read_only)?;
                         let call=async {
                             match &entry.kind {
+                                Kind::ToolsGroup=>anyhow::bail!("Select a tool first"),
                                 Kind::Tool(tool)=>client.call(tool,args.clone(),policy,true).await,
                                 Kind::Resource(uri)=>client.read(uri).await,
                                 Kind::Prompt(name)=>client.prompt(name,args.clone()).await,
@@ -378,15 +405,23 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
         frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {}\n{}",if read_only{"READ ONLY"}else{"Confirm every operation"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
         let panes=Layout::horizontal([Constraint::Percentage(if area.width<80 {0}else{28}),Constraint::Min(1)]).split(regions[1]);
         let visible=app.visible();
-        let items:Vec<_>=visible.iter().map(|i|ListItem::new(clean(&app.entries[*i].title))).collect();
+        let items:Vec<_>=visible.iter().map(|i|{
+            let entry=&app.entries[*i];
+            let label=if matches!(entry.kind,Kind::ToolsGroup){
+                format!("{} {}",if app.tools_expanded{"▾"}else{"▸"},entry.title)
+            } else if matches!(entry.kind,Kind::Tool(_)) && entry.view.is_none(){
+                format!("  {}",entry.title)
+            } else {entry.title.clone()};
+            ListItem::new(clean(&label))
+        }).collect();
         let mut state=ListState::default().with_selected(Some(app.selected));
         frame.render_stateful_widget(List::new(items).block(Block::bordered().title("Navigation")).highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan)),panes[0],&mut state);
         let (heading,body)=match &app.mode {
             Mode::Browse|Mode::Search=>{
-                let body=app.selected_entry().map(|e|format!("{}\n\n{}\n\nInput schema\n{}",e.title,e.description,render::raw(&e.schema))).unwrap_or_else(||"No matching capabilities".into());
+                let body=app.selected_entry().map(|e|if matches!(e.kind,Kind::ToolsGroup){format!("{}\n\n{}",e.title,e.description)}else{format!("{}\n\n{}\n\nInput schema\n{}",e.title,e.description,render::raw(&e.schema))}).unwrap_or_else(||"No matching capabilities".into());
                 (format!("Browse / {}",app.filter),body)
             },
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field\n/: filter navigation\nForm: x review/run, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, r raw, y copy, e export, b back\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nAll calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\n/: filter navigation\nForm: x review/run, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, r raw, y copy, e export, b back\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nAll calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){

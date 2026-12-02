@@ -48,6 +48,7 @@ can be passed directly. Relative stdio arguments resolve from the launch directo
 
 ## Browse
 
+- Generic tools sit under **All tools**, collapsed initially. Enter expands or collapses it; search includes hidden tools. Profile views remain directly accessible.
 - `j/k` or arrows move; Enter opens a view or edits a field; `/` filters navigation.
 - A view opens a form without running anything. `x` validates and reviews; `y`
   confirms one call. Optional blank fields are omitted. Non-string fields accept
