@@ -2,3 +2,6 @@
 /result
 *.log
 .env
+
+/demo.cast
+__pycache__/

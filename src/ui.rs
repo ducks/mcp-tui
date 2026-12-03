@@ -3,6 +3,7 @@ use base64::Engine;
 use crossterm::event::{Event, EventStream, KeyCode, KeyModifiers};
 use futures::StreamExt;
 use mcp_tui::{
+    browse,
     client::{Catalog, Client},
     profile::{Profile, Renderer, View, bind},
     render,
@@ -52,6 +53,7 @@ enum Mode {
     Pending { args: Value, confirmed: bool },
     Result,
     Search,
+    Query,
     Export,
     Help,
 }
@@ -69,6 +71,7 @@ struct App {
     result: Option<ResultPage>,
     history: Vec<ResultPage>,
     raw: bool,
+    refreshing: bool,
     scroll: u16,
     status: String,
     destination: String,
@@ -95,6 +98,10 @@ impl App {
         if matches!(entry.kind, Kind::ToolsGroup) {
             self.tools_expanded = !self.tools_expanded;
             return;
+        }
+        self.refreshing = false;
+        if let Some(view) = &entry.view {
+            args = browse::initial(view, args);
         }
         // Preserve bound/complex values; only fill omitted top-level schema defaults.
         if let Some(object) = args.as_object_mut()
@@ -181,6 +188,114 @@ impl App {
         } else {
             self.mode = Mode::Browse;
         }
+    }
+    fn refresh(&mut self, policy: &Policy) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let Kind::Tool(tool) = &page.entry.kind else {
+            anyhow::bail!("Refresh is available for approved read tools");
+        };
+        if !policy
+            .approved_reads
+            .contains(tool["name"].as_str().unwrap_or_default())
+        {
+            anyhow::bail!("Refresh requires an approved read");
+        }
+        let entry = page.entry.clone();
+        let args = page.args.clone();
+        self.open(entry, args, policy, false);
+        self.refreshing = matches!(self.mode, Mode::Pending { .. });
+        Ok(())
+    }
+    fn more(&mut self, policy: &Policy) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let view = page.entry.view.as_ref().context("No pagination mapping")?;
+        let args = browse::next(view, &page.args, &page.value)?;
+        self.open(page.entry.clone(), args, policy, false);
+        Ok(())
+    }
+    fn begin_query(&mut self) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let search = page
+            .entry
+            .view
+            .as_ref()
+            .and_then(|v| v.search.as_ref())
+            .context("This view has no server search mapping; use F2 for arguments")?;
+        self.buffer = page
+            .args
+            .get(&search.argument)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into();
+        self.mode = Mode::Query;
+        Ok(())
+    }
+    fn submit_query(&mut self, policy: &Policy) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let args = browse::query(
+            page.entry.view.as_ref().context("No view")?,
+            &page.args,
+            &self.buffer,
+        )?;
+        self.open(page.entry.clone(), args, policy, false);
+        Ok(())
+    }
+    fn accept_result(&mut self, entry: Entry, args: Value, value: Value) -> Result<()> {
+        if self.refreshing && value["isError"] == true {
+            self.status = format!(
+                "Refresh failed; previous result retained: {}",
+                render::display(&value, None)
+            );
+            self.refreshing = false;
+            self.mode = Mode::Result;
+            return Ok(());
+        }
+        let mut row = 0;
+        let mut scroll = 0;
+        let mut raw = false;
+        if let Some(mut old) = self.result.take() {
+            old.scroll = self.scroll;
+            old.raw = self.raw;
+            if self.refreshing {
+                row = old.row;
+                scroll = old.scroll;
+                raw = old.raw;
+                if let Some(view) = &entry.view
+                    && let Ok(rows) = render::records(&value, view)
+                {
+                    row = row.min(rows.len().saturating_sub(1));
+                    if let Some(key) = &view.row_key
+                        && let Ok(previous) = render::records(&old.value, view)
+                        && let Some(id) = previous.get(old.row).and_then(|r| r.pointer(key))
+                    {
+                        row = rows
+                            .iter()
+                            .position(|r| r.pointer(key) == Some(id))
+                            .unwrap_or(row);
+                    }
+                }
+            } else {
+                self.history.push(old);
+            }
+        }
+        self.refreshing = false;
+        self.status = if value["isError"] == true {
+            "Server reported a tool error".into()
+        } else {
+            "Completed".into()
+        };
+        self.result = Some(ResultPage {
+            entry: entry.clone(),
+            value,
+            args: args.clone(),
+            row,
+            scroll,
+            raw,
+        });
+        self.mode = Mode::Result;
+        self.raw = raw;
+        self.scroll = scroll;
+        Ok(())
     }
     fn arguments(&self) -> Result<Value> {
         let mut args = self.form_args.clone();
@@ -322,6 +437,7 @@ pub async fn run(
         result: None,
         history: vec![],
         raw: false,
+        refreshing: false,
         scroll: 0,
         status: format!(
             "{} tools · {} resources · {} prompts. ? for help",
@@ -360,7 +476,12 @@ async fn event_loop(
         if matches!(app.mode, Mode::Pending { .. })
             && let Err(error) = execute_pending(terminal, events, app, client, policy, title).await
         {
-            app.mode = Mode::Form;
+            app.mode = if app.refreshing {
+                Mode::Result
+            } else {
+                Mode::Form
+            };
+            app.refreshing = false;
             app.status = clean(&error.to_string());
         }
         draw(terminal, app, title, policy.read_only)?;
@@ -377,6 +498,18 @@ async fn event_loop(
         let outcome: Result<()> = async {
             match &app.mode {
                 Mode::Help => app.mode = Mode::Browse,
+                Mode::Query => match key.code {
+                    KeyCode::Esc => app.mode = Mode::Result,
+                    KeyCode::Enter => app.submit_query(policy)?,
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.buffer.clear()
+                    }
+                    KeyCode::Backspace => {
+                        app.buffer.pop();
+                    }
+                    KeyCode::Char(c) => app.buffer.push(c),
+                    _ => {}
+                },
                 Mode::Search => match key.code {
                     KeyCode::Esc => {
                         app.filter.clear();
@@ -474,6 +607,21 @@ async fn event_loop(
                     _ => {}
                 },
                 Mode::Result => match key.code {
+                    KeyCode::Char('R') => app.refresh(policy)?,
+                    KeyCode::Char('/') => app.begin_query()?,
+                    KeyCode::Char(']') => app.more(policy)?,
+                    KeyCode::Char('[') => {
+                        let current = app.result.as_ref().and_then(|p| p.entry.view.as_ref());
+                        let previous = app.history.last().and_then(|p| p.entry.view.as_ref());
+                        if current
+                            .zip(previous)
+                            .is_some_and(|(a, b)| a.pagination.is_some() && a.id == b.id)
+                        {
+                            app.back();
+                        } else {
+                            app.status = "No previous page in history".into();
+                        }
+                    }
                     KeyCode::F(2) => {
                         if let Some(page) = &app.result {
                             app.open(page.entry.clone(), page.args.clone(), policy, true);
@@ -628,36 +776,18 @@ async fn execute_pending(
         }
     };
     match response {
-        Some(Ok(value)) => {
-            if let Some(mut old) = app.result.take() {
-                old.scroll = app.scroll;
-                old.raw = app.raw;
-                app.history.push(old);
-            }
-            app.status = if value["isError"] == true {
-                "Server reported a tool error".into()
-            } else {
-                "Completed".into()
-            };
-            app.result = Some(ResultPage {
-                entry: entry.clone(),
-                value,
-                args: args.clone(),
-                row: 0,
-                scroll: 0,
-                raw: false,
-            });
-            app.mode = Mode::Result;
-            app.raw = false;
-            app.scroll = 0;
-        }
+        Some(Ok(value)) => app.accept_result(entry.clone(), args.clone(), value)?,
         Some(Err(e)) => {
-            app.mode = Mode::Form;
             return Err(e);
         }
         None => {
             app.status = "Cancelled locally; verify remote state before retrying a write.".into();
-            app.mode = Mode::Form;
+            app.mode = if app.refreshing {
+                Mode::Result
+            } else {
+                Mode::Form
+            };
+            app.refreshing = false;
         }
     }
     Ok(())
@@ -691,7 +821,8 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                 let body=app.selected_entry().map(|e|if matches!(e.kind,Kind::ToolsGroup) || e.view.is_some(){format!("{}\n\n{}",e.title,e.description)}else{format!("{}\n\n{}\n\nInput schema\n{}",e.title,e.description,render::raw(&e.schema))}).unwrap_or_else(||"No matching capabilities".into());
                 (format!("Browse / {}",app.filter),body)
             },
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\n/: filter navigation\nForm: x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, r raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Query => ("Search server · Enter submit · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\n/: filter navigation\nForm: x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, / search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){
@@ -739,7 +870,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
         if !tabular { frame.render_widget(Paragraph::new(clean(&body)).wrap(Wrap{trim:false}).scroll((scroll,0)).block(Block::bordered().title(clean(&heading))),panes[1]); }
         let hints=if matches!(app.mode,Mode::Result) {
             let actions=app.result.as_ref().and_then(|p|p.entry.view.as_ref()).map(|v|v.actions.iter().map(|a|format!("{} {}",if v.default_action.as_deref()==Some(&a.key){format!("Enter/{}",a.key)}else{a.key.clone()},a.title)).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
-            format!("j/k Move · F2 Arguments · r Raw · y Copy · e Export · b Back · {actions}")
+            format!("{actions} · / Search · R Refresh · ] More · [ Prev · F2 Args · b Back")
         } else { "j/k Move · Enter Open · F2 Arguments · / Search · ? Help · Esc Back · q Quit".into() };
         frame.render_widget(Paragraph::new(clean(&format!("{}\n{}",app.status,hints))).wrap(Wrap{trim:false}).style(Style::default().fg(Color::Yellow)).block(Block::default().borders(Borders::TOP)),regions[2]);
     })?;
@@ -771,6 +902,7 @@ mod tests {
             result: None,
             history: vec![],
             raw: false,
+            refreshing: false,
             scroll: 0,
             status: String::new(),
             destination: String::new(),
@@ -864,7 +996,7 @@ mod tests {
         };
         app.open_action(None, &policy).unwrap();
         assert!(
-            matches!(&app.mode,Mode::Pending{args,confirmed:false} if args==&json!({"shelf":"fiction"}))
+            matches!(&app.mode,Mode::Pending{args,confirmed:false} if args==&json!({"shelf":"fiction","offset":0,"limit":2}))
         );
         app.mode = Mode::Result;
         app.result
@@ -887,5 +1019,51 @@ mod tests {
         assert_eq!(app.result.as_ref().unwrap().row, 1);
         assert_eq!(app.scroll, 7);
         assert!(app.raw);
+    }
+    #[test]
+    fn refresh_keeps_identity_and_history_and_retains_data_on_error() {
+        let p = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+        let mut app = app();
+        let mut e = entry(json!({"type":"object"}));
+        e.view = Some(p.views[1].clone());
+        let policy = Policy {
+            approved_reads: ["browse".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        app.result = Some(ResultPage {
+            entry: e.clone(),
+            args: json!({"shelf":"systems","offset":0,"limit":2}),
+            value: json!({"structuredContent":{"items":[{"book_key":"a"},{"book_key":"b"}]}}),
+            row: 1,
+            scroll: 0,
+            raw: false,
+        });
+        app.scroll = 5;
+        app.raw = true;
+        assert!(app.refresh(&Policy::default()).is_err());
+        app.refresh(&policy).unwrap();
+        assert!(app.refreshing);
+        let args = app.form_args.clone();
+        app.accept_result(
+            e.clone(),
+            args.clone(),
+            json!({"structuredContent":{"items":[{"book_key":"b"},{"book_key":"a"}]}}),
+        )
+        .unwrap();
+        assert_eq!(app.result.as_ref().unwrap().row, 0);
+        assert_eq!(app.scroll, 5);
+        assert!(app.raw);
+        assert!(app.history.is_empty());
+        let before = app.result.as_ref().unwrap().value.clone();
+        app.refresh(&policy).unwrap();
+        app.accept_result(
+            e,
+            args,
+            json!({"isError":true,"content":[{"type":"text","text":"Rate limit"}]}),
+        )
+        .unwrap();
+        assert_eq!(app.result.as_ref().unwrap().value, before);
+        assert!(matches!(app.mode, Mode::Result));
+        assert!(app.history.is_empty());
     }
 }

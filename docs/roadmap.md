@@ -8,15 +8,23 @@
 - Browser OAuth and platform credential persistence.
 - Two independent deterministic services and a real authenticated Lounge check.
 
+## Browsing implemented
+
+- Explicit user read grants, one-key profile navigation, cached Back and argument editing.
+- Safe Markdown text and declarative discussion/comment sections.
+- Profile-mapped server search; offset/cursor pagination and explicit limit growth.
+- Approved-read refresh retaining selection by configured record key and old data on error.
+- Synthetic offline demo and asciicast recording workflow.
+
 ## Next: make everyday browsing comfortable
 
 - Verify Lounge response layouts and deepen contextual navigation only where its
   tools expose the needed operations. Keep account/plan restrictions visible.
 - Recursive forms, enum pickers, multiline editing, explicit unset/null controls.
-- Better text/Markdown and interactive JSON trees; result filtering.
-- Cursor/offset pagination as a constrained, versioned profile feature.
+- Rich Markdown styling and interactive JSON trees; client-side result filtering.
+- Additional service profiles with verified pagination contracts.
 - Progress and list-change notifications, explicit reconnect and connection switching.
-- User-approved read refresh with rate-limit-aware caching; never automatic writes.
+- Rate-limit-aware caching beyond the current explicit read refresh and history.
 - Config import for common `mcpServers` JSON as a reviewable operation, not implicit
   loading of someone else's executable or environment.
 

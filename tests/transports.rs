@@ -20,7 +20,7 @@ async fn stdio_discovery_forms_resources_and_write_denial() {
     };
     let client = Client::connect(&p.server, &policy).await.unwrap();
     let c = client.discover().await.unwrap();
-    assert_eq!(c.tools.len(), 3);
+    assert_eq!(c.tools.len(), 4);
     assert_eq!(c.resources.len(), 1);
     assert_eq!(c.templates.len(), 1);
     assert_eq!(c.prompts.len(), 1);

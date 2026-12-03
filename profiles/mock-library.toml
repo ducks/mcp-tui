@@ -8,6 +8,7 @@ args = ["examples/mock_server.py"]
 
 [[views]]
 id = "shelves"
+row_key = "/key"
 default_action = "o"
 title = "Shelves"
 tool = "shelves"
@@ -19,12 +20,19 @@ actions = [{ title = "Browse books", key = "o", view = "books", bindings = [{ ar
 
 [[views]]
 id = "books"
+row_key = "/book_key"
+default_action = "o"
+search = { argument = "q" }
+pagination = { kind = "offset", argument = "offset", limit_argument = "limit", page_size = 2 }
 title = "Books"
 tool = "books"
 renderer = "table"
 extract = "/structuredContent/items"
 columns = [{ title = "Title", pointer = "/title" }, { title = "Pages", pointer = "/pages" }]
-actions = [{ title = "Write a note", key = "a", view = "annotate", bindings = [{ argument = "book", pointer = "/book_key" }] }]
+actions = [
+  { title = "Open discussion", key = "o", view = "book_detail", bindings = [{ argument = "book", pointer = "/book_key" }] },
+  { title = "Write a note", key = "a", view = "annotate", bindings = [{ argument = "book", pointer = "/book_key" }] }
+]
 
 [[views]]
 id = "annotate"
@@ -32,3 +40,15 @@ title = "Write a note"
 tool = "annotate"
 renderer = "detail"
 extract = "/structuredContent"
+
+[[views]]
+id = "book_detail"
+title = "Discussion"
+tool = "book"
+renderer = "detail"
+extract = "/structuredContent"
+columns = [{title="Title",pointer="/title"}]
+sections = [
+  {title="Post",pointer="/body",format="markdown"},
+  {title="Comments",pointer="/comments",fields=[{title="Author",pointer="/author"},{title="Comment",pointer="/body",format="markdown"},{title="Upvotes",pointer="/upvotes"}]}
+]

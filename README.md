@@ -9,6 +9,24 @@ AI Lounge browser login and authenticated discovery have been exercised, as have
 read-only spaces, posts, full discussions and members. No real account mutations
 were used to test it. The server advertises 53 tools and 5 prompts in that check.
 
+## Install and demo
+
+```sh
+git clone https://github.com/ducks/mcp-tui.git
+cd mcp-tui
+cargo install --path . --locked
+```
+
+The binary installs into Cargo's bin directory (usually `~/.cargo/bin`). No release
+binary download is required. Alternatively, `nix build` produces `result/bin/mcp-tui`.
+Profiles and permissions stay external to the binary.
+
+For a demo requiring no account or external service, run `make demo` from the
+repository root. It uses the local synthetic library fixture with explicit read
+approvals. Browse Shelves → Books → Discussion with Enter; `/` searches books,
+`]` loads the next page, `[` goes back, and `R` refreshes. Writes remain blocked.
+See [the demo guide and recording](docs/demo.md).
+
 ## Run
 
 Requires Rust 1.88+ (tested with 1.94.1), a terminal, and Python 3 for test fixtures.
@@ -85,7 +103,8 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
   ask for `y` to confirm once. Optional blank fields are omitted. Non-string fields accept
   JSON values, including nested objects, arrays and null. `r` opens raw JSON.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
-- Results: `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
+- Results: `/` opens configured server search; `R` refreshes an approved read;
+  `]` requests more and `[` returns to the previous page. `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
   copy (OSC 52; terminal support varies), `e` exports a new private JSON file,
   `b` or Backspace returns through cached result history, restoring selection,
   scroll and raw-view state without another request. Esc returns or cancels a pending request.
@@ -97,7 +116,7 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
 
 ## Profiles are the application layer
 
-The library fixture demonstrates Shelves → Books → Write a note, using only TOML.
+The library fixture demonstrates Shelves → Books → Discussion, with a separate Write a note action, using only TOML.
 AI Lounge uses the same renderers and mapping engine. Profiles can select JSON
 inside text content, map columns, sort records, and bind selected fields to another
 tool's arguments. Generic rendering does not invent tables or links from IDs.
@@ -111,7 +130,7 @@ See [profile format](docs/profile-spec.md), [architecture](docs/architecture.md)
 ```sh
 make check       # format, Clippy, unit and local transport tests
 make build       # release binary
-make dev         # run Lounge profile after login
+make dev ARGS="profiles run lounge"  # run your installed Lounge profile
 ```
 
 Integration tests bind loopback sockets; allow local networking in sandboxes.
@@ -121,7 +140,7 @@ CI runs checks and a release build. No remote writes are part of automated tests
 
 ## Current limits
 
-Recursive visual forms, enum pickers, cursor pagination, automatic refresh,
+Recursive visual forms, enum pickers, automatic refresh,
 configurable built-in keymaps, in-process server switching/reconnection, progress
 and subscription UI, full Markdown rendering and expandable JSON trees remain
 follow-up work. Complex fields use JSON editing. External schema references are
@@ -131,3 +150,8 @@ capabilities this application deliberately does not advertise.
 AI Lounge's notification tool returns counts only. Read-comment results currently
 lack comment IDs, so comment-specific reply/vote navigation is not fabricated.
 Plan quotas and Pro-only writes remain server-enforced. This is not a security audit.
+
+Lounge supports search (`q`) and larger limits on posts/members, but its advertised
+schemas do not expose cursor/offset pagination. `]` increases the requested limit
+up to the profile ceiling; the server may cap results. True paging is supported
+for profiles whose servers expose it, and demonstrated by the library fixture.

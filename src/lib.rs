@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod browse;
 pub mod client;
 pub mod profile;
 pub mod render;

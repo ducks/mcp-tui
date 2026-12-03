@@ -17,6 +17,7 @@ stdio subprocess / Streamable HTTP
 - `auth`: SDK OAuth state machine, OS credential store, browser/loopback lifecycle.
 - `schema`: form fields and full JSON Schema validation with no remote retrieval.
 - `profile`: strict versioned TOML, explicit JSON Pointer mappings and actions.
+- `browse`: pure search/pagination argument transformations, without network access.
 - `security`: user-owned permission policy, transport validation, terminal text.
 - `render`: conservative content conversion, explicit profile extraction.
 - `ui`: event handling, forms, consent, results and navigation history.
