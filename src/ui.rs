@@ -40,6 +40,8 @@ struct ResultPage {
     value: Value,
     args: Value,
     row: usize,
+    scroll: u16,
+    raw: bool,
 }
 enum Mode {
     Browse,
@@ -129,6 +131,56 @@ impl App {
         self.visible()
             .get(self.selected)
             .map(|i| self.entries[*i].clone())
+    }
+    fn open_action(&mut self, key: Option<&str>, policy: &Policy) -> Result<()> {
+        let Some(page) = &self.result else {
+            return Ok(());
+        };
+        if page.value["isError"] == true {
+            anyhow::bail!("Cannot navigate from an error response");
+        }
+        let Some(view) = &page.entry.view else {
+            return Ok(());
+        };
+        let Some(key) = key.or(view.default_action.as_deref()) else {
+            return Ok(());
+        };
+        let Some(action) = view.actions.iter().find(|a| a.key == key) else {
+            return Ok(());
+        };
+        let record = if matches!(view.renderer, Renderer::List | Renderer::Table) {
+            render::records(&page.value, view)?
+                .get(page.row)
+                .context("No selected record")?
+                .clone()
+        } else {
+            render::extract(&page.value, view)?
+        };
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.view.as_ref().is_some_and(|v| v.id == action.view))
+            .context("Target view unavailable")?
+            .clone();
+        let args = bind(
+            action,
+            &record,
+            json!(entry.view.as_ref().unwrap().arguments),
+        )?;
+        self.open(entry, args, policy, false);
+        Ok(())
+    }
+    fn back(&mut self) {
+        if let Some(previous) = self.history.pop() {
+            self.scroll = previous.scroll;
+            self.raw = previous.raw;
+            self.active = Some(previous.entry.clone());
+            self.result = Some(previous);
+            self.mode = Mode::Result;
+            self.status.clear();
+        } else {
+            self.mode = Mode::Browse;
+        }
     }
     fn arguments(&self) -> Result<Value> {
         let mut args = self.form_args.clone();
@@ -428,14 +480,7 @@ async fn event_loop(
                         }
                     }
                     KeyCode::Esc => app.mode = Mode::Browse,
-                    KeyCode::Char('b') => {
-                        if let Some(previous) = app.history.pop() {
-                            app.result = Some(previous);
-                            app.scroll = 0;
-                        } else {
-                            app.mode = Mode::Browse;
-                        }
-                    }
+                    KeyCode::Char('b') | KeyCode::Backspace => app.back(),
                     KeyCode::Char('r') => {
                         app.raw = !app.raw;
                         app.scroll = 0;
@@ -473,32 +518,8 @@ async fn event_loop(
                             page.row = page.row.saturating_sub(1);
                         }
                     }
-                    KeyCode::Char(c) => {
-                        if let Some(page) = &app.result
-                            && let Some(view) = &page.entry.view
-                            && let Some(action) =
-                                view.actions.iter().find(|a| a.key == c.to_string())
-                        {
-                            let record =
-                                if matches!(view.renderer, Renderer::List | Renderer::Table) {
-                                    render::records(&page.value, view)?
-                                        .get(page.row)
-                                        .context("No selected record")?
-                                        .clone()
-                                } else {
-                                    render::extract(&page.value, view)?
-                                };
-                            let entry = app
-                                .entries
-                                .iter()
-                                .find(|e| e.view.as_ref().is_some_and(|v| v.id == action.view))
-                                .context("Target view unavailable")?
-                                .clone();
-                            let defaults = json!(entry.view.as_ref().unwrap().arguments);
-                            let args = bind(action, &record, defaults)?;
-                            app.open(entry, args, policy, false);
-                        }
-                    }
+                    KeyCode::Enter => app.open_action(None, policy)?,
+                    KeyCode::Char(c) => app.open_action(Some(&c.to_string()), policy)?,
                     _ => {}
                 },
                 Mode::Browse => match key.code {
@@ -608,7 +629,9 @@ async fn execute_pending(
     };
     match response {
         Some(Ok(value)) => {
-            if let Some(old) = app.result.take() {
+            if let Some(mut old) = app.result.take() {
+                old.scroll = app.scroll;
+                old.raw = app.raw;
                 app.history.push(old);
             }
             app.status = if value["isError"] == true {
@@ -621,6 +644,8 @@ async fn execute_pending(
                 value,
                 args: args.clone(),
                 row: 0,
+                scroll: 0,
+                raw: false,
             });
             app.mode = Mode::Result;
             app.raw = false;
@@ -666,7 +691,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                 let body=app.selected_entry().map(|e|if matches!(e.kind,Kind::ToolsGroup) || e.view.is_some(){format!("{}\n\n{}",e.title,e.description)}else{format!("{}\n\n{}\n\nInput schema\n{}",e.title,e.description,render::raw(&e.schema))}).unwrap_or_else(||"No matching capabilities".into());
                 (format!("Browse / {}",app.filter),body)
             },
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\n/: filter navigation\nForm: x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, r raw, y copy, e export, b back\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\n/: filter navigation\nForm: x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, r raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){
@@ -713,7 +738,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
         }
         if !tabular { frame.render_widget(Paragraph::new(clean(&body)).wrap(Wrap{trim:false}).scroll((scroll,0)).block(Block::bordered().title(clean(&heading))),panes[1]); }
         let hints=if matches!(app.mode,Mode::Result) {
-            let actions=app.result.as_ref().and_then(|p|p.entry.view.as_ref()).map(|v|v.actions.iter().map(|a|format!("{} {}",a.key,a.title)).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+            let actions=app.result.as_ref().and_then(|p|p.entry.view.as_ref()).map(|v|v.actions.iter().map(|a|format!("{} {}",if v.default_action.as_deref()==Some(&a.key){format!("Enter/{}",a.key)}else{a.key.clone()},a.title)).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
             format!("j/k Move · F2 Arguments · r Raw · y Copy · e Export · b Back · {actions}")
         } else { "j/k Move · Enter Open · F2 Arguments · / Search · ? Help · Esc Back · q Quit".into() };
         frame.render_widget(Paragraph::new(clean(&format!("{}\n{}",app.status,hints))).wrap(Wrap{trim:false}).style(Style::default().fg(Color::Yellow)).block(Block::default().borders(Borders::TOP)),regions[2]);
@@ -807,5 +832,60 @@ mod tests {
             false,
         );
         assert!(matches!(&app.mode,Mode::Pending{args:actual,..} if actual==&args));
+    }
+    #[test]
+    fn default_action_uses_selected_record_and_retains_permission_checks() {
+        let profile = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+        let mut app = app();
+        app.entries = profile
+            .views
+            .iter()
+            .map(|view| Entry {
+                title: view.title.clone(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+                kind: Kind::Tool(json!({"name":view.tool})),
+                view: Some(view.clone()),
+            })
+            .collect();
+        let page = ResultPage {
+            entry: app.entries[0].clone(),
+            value: json!({"structuredContent":{"items":[{"key":"systems"},{"key":"fiction"}]}}),
+            args: json!({}),
+            row: 1,
+            scroll: 7,
+            raw: true,
+        };
+        app.result = Some(page.clone());
+        app.mode = Mode::Result;
+        let policy = Policy {
+            approved_reads: ["books".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        app.open_action(None, &policy).unwrap();
+        assert!(
+            matches!(&app.mode,Mode::Pending{args,confirmed:false} if args==&json!({"shelf":"fiction"}))
+        );
+        app.mode = Mode::Result;
+        app.result
+            .as_mut()
+            .unwrap()
+            .entry
+            .view
+            .as_mut()
+            .unwrap()
+            .default_action = None;
+        app.open_action(None, &policy).unwrap();
+        assert!(matches!(app.mode, Mode::Result)); // No guessed first action.
+        app.result = Some(page.clone());
+        app.open_action(None, &Policy::default()).unwrap();
+        assert!(matches!(app.mode, Mode::Form)); // Default action grants no permission.
+        app.history.push(page);
+        app.scroll = 0;
+        app.raw = false;
+        app.back();
+        assert_eq!(app.result.as_ref().unwrap().row, 1);
+        assert_eq!(app.scroll, 7);
+        assert!(app.raw);
     }
 }

@@ -87,8 +87,9 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
 - Results: `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
   copy (OSC 52; terminal support varies), `e` exports a new private JSON file,
-  `b` returns through result history. Esc returns or cancels a pending request.
-- Profile action keys appear in the footer. On Lounge, `o` opens a selected space's
+  `b` or Backspace returns through cached result history, restoring selection,
+  scroll and raw-view state without another request. Esc returns or cancels a pending request.
+- Profile action keys appear in the footer. On Lounge, Enter or `o` opens a selected space's
   posts and then a selected discussion. Approved read actions run directly with
   the selected record’s arguments; other actions open a form and confirmation.
 - `q` quits outside editing; Ctrl+C exits. Narrow terminals hide navigation while

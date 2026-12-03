@@ -129,9 +129,16 @@ with tempfile.TemporaryDirectory() as directory:
         app.send(b'\r')
         app.wait('Systems')
         assert calls(log) == ['shelves']
-        app.send(b'o')
+        app.send(b'\r')
         app.wait('Small Systems')
         assert calls(log) == ['shelves', 'books']
+        app.send(b'\x7f')  # Backspace restores the cached prior page.
+        app.wait('Shelves', row=3)
+        assert 'Books' not in app.screen.text(3)
+        assert calls(log) == ['shelves', 'books']
+        app.send(b'\r')
+        app.wait('Small Systems')
+        assert calls(log) == ['shelves', 'books', 'books']
         app.send(b'a')
         app.wait('Write a note (fixture only)')
         app.send(b'r')
@@ -148,7 +155,7 @@ with tempfile.TemporaryDirectory() as directory:
         app.wait('Navigation')
         app.send(b'\r')
         app.wait('Systems')
-        app.send(b'o')
+        app.send(b'\r')
         app.wait('Small Systems')
         app.send(b'a')
         app.wait('Write a note (fixture only)')
@@ -218,4 +225,4 @@ extract = "/structuredContent"
     finally:
         server.terminate()
         server.wait(timeout=5)
-print('Terminal smoke passed: direct reads, bound navigation, write denial/confirmation, HTTP permissions and argument editing.')
+print('Terminal smoke passed: direct reads, Enter navigation, cached Back, write denial/confirmation, HTTP permissions and argument editing.')

@@ -141,6 +141,7 @@ pub struct View {
     pub arguments: std::collections::BTreeMap<String, Value>,
     #[serde(default)]
     pub actions: Vec<Action>,
+    pub default_action: Option<String>,
     pub sort: Option<String>,
     pub key: Option<String>,
 }
@@ -201,6 +202,11 @@ impl Profile {
             }
         }
         for v in &self.views {
+            if let Some(key) = &v.default_action
+                && !v.actions.iter().any(|a| &a.key == key)
+            {
+                bail!("Default action must reference an action key in the same view");
+            }
             let mut action_keys = BTreeSet::new();
             for a in &v.actions {
                 check_key(&a.key)?;
@@ -225,7 +231,7 @@ impl Profile {
     }
 }
 fn check_key(key: &str) -> Result<()> {
-    if key.chars().count() != 1 || "qjkrwe/?:\t\n ".contains(key) {
+    if key.chars().count() != 1 || "qjkrweyb/?:\t\n ".contains(key) {
         bail!("Shortcut conflicts with built-in navigation");
     }
     Ok(())

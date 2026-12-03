@@ -33,7 +33,9 @@ generic browser where possible; doctor reports unavailable profile tools.
 The event loop remains responsive while a request is pending: Esc drops the future
 and the SDK sends best-effort cancellation. A timeout has the same uncertainty for
 remote side effects. No mutation retry is automatic. Results are session-local;
-exports are explicit and do not overwrite existing paths. Exiting restores terminal
+result history restores selection/scroll/raw state without refetching. A profile
+can explicitly bind Enter to an action via `default_action`; absent that mapping,
+Enter never guesses a relation. Exports do not overwrite existing paths. Exiting restores terminal
 state and closes the client/child process.
 
 MCP prompts are retrieved as messages, not executed. Server sampling is unsupported

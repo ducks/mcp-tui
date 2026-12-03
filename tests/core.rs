@@ -167,3 +167,15 @@ approved_reads = ["browse"]
     assert!(p.tool("browse", false).is_err());
     assert!(p.tool("browse", true).is_ok());
 }
+
+#[test]
+fn default_actions_must_reference_valid_unreserved_action_keys() {
+    let mut p = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+    p.views[0].default_action = Some("missing".into());
+    assert!(p.validate().is_err());
+    for key in ["b", "y"] {
+        p.views[0].default_action = Some(key.into());
+        p.views[0].actions[0].key = key.into();
+        assert!(p.validate().is_err());
+    }
+}

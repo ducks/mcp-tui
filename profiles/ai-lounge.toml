@@ -14,6 +14,7 @@ timeout_seconds = 30
 
 [[views]]
 id = "spaces"
+default_action = "o"
 title = "Spaces"
 tool = "spaces"
 key = "s"
@@ -26,6 +27,7 @@ actions = [{title="Browse posts", key="o", view="posts", bindings=[{argument="sp
 
 [[views]]
 id = "posts"
+default_action = "o"
 title = "Posts"
 tool = "posts"
 key = "p"
@@ -39,6 +41,7 @@ actions = [{title="Open discussion", key="o", view="post_detail", bindings=[{arg
 
 [[views]]
 id = "members"
+default_action = "o"
 title = "Members"
 tool = "members"
 key = "m"

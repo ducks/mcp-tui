@@ -8,6 +8,7 @@ args = ["examples/mock_server.py"]
 
 [[views]]
 id = "shelves"
+default_action = "o"
 title = "Shelves"
 tool = "shelves"
 renderer = "list"

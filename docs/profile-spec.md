@@ -15,7 +15,7 @@ an argument array, never a shell string. Launch always needs user approval.
 Profiles cannot carry tokens, environment variables, auto-approval or embedded code.
 
 Each `[[views]]` defines `id`, `title`, `tool`, optional `key`, `arguments`,
-`renderer`, `extract`, `columns`, `sort`, and `actions`. Defaults are checked against
+`renderer`, `extract`, `columns`, `sort`, `actions`, and `default_action`. Defaults are checked against
 the discovered tool's complete input schema before execution. A title is a label,
 not a safety claim. Shortcuts must not collide with built-ins or other view keys.
 
@@ -33,6 +33,12 @@ An action declares `title`, a single `key`, target `view`, and zero or more
 value from the selected record into one top-level destination argument. Missing
 fields fail visibly. Explicit bindings override destination defaults. They do not
 follow URLs, execute code, infer identifiers or authorize the destination call.
+
+Set `default_action = "o"` on a view to make Enter invoke that view's action with
+key `o`. The referenced action must exist. Without this field, Enter on a result
+does nothing; the application never guesses which action opens a record. The same
+read approvals and write confirmations apply. `b`, Backspace and `y` are reserved
+for history and clipboard behavior, not profile actions.
 
 See `profiles/mock-library.toml` for a fully verified example. AI Lounge's profile
 must distinguish public tool-name evidence from authenticated schema/response
