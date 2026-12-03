@@ -108,6 +108,8 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
 - F5 reconnects and rediscovers capabilities without retrying calls. Cached
   results remain available; finish text editing before reconnecting.
+- Ctrl+F filters loaded list/table rows locally, without a request. Enter applies;
+  Ctrl+U clears. Filtering uses displayed fields and preserves correct action bindings.
 - Results: `/` opens configured server search; `R` refreshes an approved read;
   `]` requests more and `[` returns to the previous page. `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
   copy (OSC 52; terminal support varies), `e` exports a new private JSON file,
