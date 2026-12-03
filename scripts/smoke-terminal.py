@@ -131,6 +131,17 @@ extract = "/structuredContent"
             app.wait('Completed')
             assert 'Seattle' in app.screen.text()
             assert calls(log) == ['forecast', 'forecast']
+            app.send(b'\x1bOQ')
+            app.wait('Arguments', row=3)
+            app.send(b'j\r')
+            app.wait('Choose value', row=3)
+            app.send(b'j\r')
+            app.wait('Arguments', row=3)
+            app.send(b'j x')  # Boolean toggle, then submit typed arguments.
+            app.wait('Completed')
+            assert 'fahrenheit' in app.screen.text()
+            assert '"verbose": true' in app.screen.text()
+            assert calls(log) == ['forecast', 'forecast', 'forecast']
         finally:
             app.close()
     finally:

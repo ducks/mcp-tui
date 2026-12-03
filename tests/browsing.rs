@@ -71,3 +71,51 @@ fn discussion_renders_markdown_comments_and_inert_links() {
             .contains("https://example.com/image.png")
     );
 }
+
+#[test]
+fn form_controls_preserve_types_and_distinguish_unset_empty_and_null() {
+    use mcp_tui::schema;
+    let schema = json!({"type":"object","required":["name"],"properties":{
+        "name":{"type":"string"},"enabled":{"type":"boolean","default":false},
+        "count":{"enum":[1,2,3],"type":"integer"},"note":{"type":"string"},
+        "nullable":{"type":["string","null"]}}});
+    let mut fields = schema::fields(&schema, &json!({}));
+    assert!(
+        schema::arguments(&fields)
+            .unwrap_err()
+            .to_string()
+            .contains("name is required")
+    );
+    fields
+        .iter_mut()
+        .find(|f| f.name == "name")
+        .unwrap()
+        .set(json!(""));
+    let enabled = fields.iter_mut().find(|f| f.name == "enabled").unwrap();
+    assert!(enabled.toggle());
+    assert_eq!(enabled.current().unwrap(), Some(json!(true)));
+    let count = fields.iter_mut().find(|f| f.name == "count").unwrap();
+    count.set(count.choices().unwrap()[1].clone());
+    fields
+        .iter_mut()
+        .find(|f| f.name == "note")
+        .unwrap()
+        .set(json!(""));
+    fields
+        .iter_mut()
+        .find(|f| f.name == "nullable")
+        .unwrap()
+        .set(json!(null));
+    let args = schema::arguments(&fields).unwrap();
+    assert_eq!(
+        args,
+        json!({"name":"","enabled":true,"count":2,"note":"","nullable":null})
+    );
+    schema::validate(&schema, &args).unwrap();
+    fields
+        .iter_mut()
+        .find(|f| f.name == "note")
+        .unwrap()
+        .unset();
+    assert!(schema::arguments(&fields).unwrap().get("note").is_none());
+}

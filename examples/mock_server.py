@@ -34,7 +34,8 @@ TOOLS = [
     }, ['book', 'note']),
 ] if args.domain == 'library' else [
     tool('forecast', 'Forecast for a city', {'city': {'type': 'string', 'default': 'Portland'},
-         'units': {'type': 'string', 'enum': ['celsius', 'fahrenheit'], 'default': 'celsius'}}, ['city']),
+         'units': {'type': 'string', 'enum': ['celsius', 'fahrenheit'], 'default': 'celsius'},
+         'verbose': {'type': 'boolean', 'default': False}}, ['city']),
 ]
 
 
@@ -88,7 +89,7 @@ def dispatch(message):
         elif name == 'annotate':
             data = {'saved': True, 'book': values['book'], 'note': values['note']}
         elif name == 'forecast':
-            data = {'city': values['city'], 'temperature': 14, 'units': values.get('units', 'celsius')}
+            data = {'city': values['city'], 'temperature': 14, 'units': values.get('units', 'celsius'), 'verbose': values.get('verbose', False)}
         else:
             return {'jsonrpc': '2.0', 'id': message['id'], 'error': {'code': -32601, 'message': 'Unknown tool'}}
         result = {'content': [{'type': 'text', 'text': json.dumps(data)}], 'structuredContent': data, 'isError': False}

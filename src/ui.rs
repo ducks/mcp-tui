@@ -48,9 +48,16 @@ enum Mode {
     Browse,
     Form,
     Edit,
+    Choose {
+        options: Vec<Value>,
+        selected: usize,
+    },
     Raw,
     Confirm(Value),
-    Pending { args: Value, confirmed: bool },
+    Pending {
+        args: Value,
+        confirmed: bool,
+    },
     Result,
     Search,
     Query,
@@ -526,7 +533,7 @@ async fn event_loop(
         if key.code == KeyCode::F(5) {
             if matches!(
                 app.mode,
-                Mode::Edit | Mode::Raw | Mode::Export | Mode::Query
+                Mode::Edit | Mode::Choose { .. } | Mode::Raw | Mode::Export | Mode::Query
             ) {
                 app.status = "Finish or cancel editing before reconnecting".into();
                 continue;
@@ -593,6 +600,31 @@ async fn event_loop(
                     }
                     _ => {}
                 },
+                Mode::Choose { options, selected } => {
+                    let mut selected = *selected;
+                    match key.code {
+                        KeyCode::Esc => app.mode = Mode::Form,
+                        KeyCode::Enter => {
+                            app.fields[app.field].set(options[selected].clone());
+                            app.mode = Mode::Form;
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            selected = (selected + 1) % options.len();
+                            app.mode = Mode::Choose {
+                                options: options.clone(),
+                                selected,
+                            };
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            selected = (selected + options.len() - 1) % options.len();
+                            app.mode = Mode::Choose {
+                                options: options.clone(),
+                                selected,
+                            };
+                        }
+                        _ => {}
+                    }
+                }
                 Mode::Edit | Mode::Raw | Mode::Export => match key.code {
                     KeyCode::Esc => {
                         app.mode = if matches!(app.mode, Mode::Export) {
@@ -610,6 +642,7 @@ async fn event_loop(
                     KeyCode::Enter => {
                         if matches!(app.mode, Mode::Edit) {
                             app.fields[app.field].value = app.buffer.clone();
+                            app.fields[app.field].present = true;
                             app.mode = Mode::Form;
                         } else if matches!(app.mode, Mode::Raw) {
                             let args = serde_json::from_str(&app.buffer).context("Invalid JSON")?;
@@ -656,16 +689,36 @@ async fn event_loop(
                     }
                     KeyCode::Up | KeyCode::Char('k') => app.field = app.field.saturating_sub(1),
                     KeyCode::Enter => {
-                        if let Some(f) = app.fields.get(app.field) {
-                            app.buffer = f.value.clone();
-                            app.mode = Mode::Edit;
+                        if let Some(field) = app.fields.get_mut(app.field) {
+                            if let Some(options) = field.choices() {
+                                let current = field.current().ok().flatten();
+                                let selected = options
+                                    .iter()
+                                    .position(|v| Some(v) == current.as_ref())
+                                    .unwrap_or(0);
+                                app.mode = Mode::Choose { options, selected };
+                            } else if !field.toggle() {
+                                app.buffer = field.value.clone();
+                                app.mode = Mode::Edit;
+                            }
                         } else {
                             app.prepare(app.arguments()?, policy)?;
                         }
                     }
+                    KeyCode::Char(' ') => {
+                        if let Some(field) = app.fields.get_mut(app.field) {
+                            field.toggle();
+                        }
+                    }
+                    KeyCode::Delete => {
+                        if let Some(field) = app.fields.get_mut(app.field) {
+                            field.unset();
+                        }
+                    }
                     KeyCode::Char('r') => {
-                        app.buffer =
-                            serde_json::to_string_pretty(&app.arguments().unwrap_or(json!({})))?;
+                        app.buffer = serde_json::to_string_pretty(
+                            &app.arguments().unwrap_or_else(|_| app.form_args.clone()),
+                        )?;
                         app.mode = Mode::Raw;
                     }
                     KeyCode::Char('x') => {
@@ -889,17 +942,19 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                 (format!("Browse / {}",app.filter),body)
             },
             Mode::Query => ("Search server · Enter submit · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\n/: filter navigation\nForm: x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, / search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\n/: filter navigation\nForm: Enter edit/choose/toggle, Space boolean, Delete unset, x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, / search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){
                     let secret=is_secret(&f.name,&f.schema);
-                    text.push_str(&format!("{} {}{} [{}] = {}\n",if i==app.field{"›"}else{" "},f.name,if f.required{" *"}else{""},f.schema["type"],if secret&&!f.value.is_empty(){"[hidden]"}else{&f.value}));
+                    text.push_str(&format!("{} {}{} [{}] = {}\n",if i==app.field{"›"}else{" "},f.name,if f.required && !f.present{" [required: missing]"}else if f.required{" [required]"}else{" [optional]"},f.schema["type"],if !f.present{"[unset]"}else if secret&&!f.value.is_empty(){"[hidden]"}else if f.value.is_empty(){"\"\""}else{&f.value}));
                 }
-                text.push_str("\nEnter edit · x submit · r raw JSON · Esc back\nNon-string fields use JSON, e.g. true, 42, null, [], {}.\nOptional empty fields are omitted. Raw JSON can express empty strings.\n");
+                text.push_str("\nEnter edit/select/toggle · Space boolean · Delete unset · x submit · r raw JSON · Esc back\nNon-string fields use JSON, e.g. true, 42, null, [], {}.\nUnset optional fields are omitted. Empty strings and null remain explicit values.\n");
                 if let Some(f)=app.fields.get(app.field){text.push_str(&render::raw(&f.schema));}
                 ("Arguments".into(),text)
             },
+            Mode::Choose {options,selected} => ("Choose value · j/k move · Enter select · Esc cancel".into(),
+                options.iter().enumerate().map(|(i,value)|format!("{} {}",if i==*selected{"›"}else{" "},render::cell(Some(value)))).collect::<Vec<_>>().join("\n")),
             Mode::Edit|Mode::Raw|Mode::Export=>{
                 let hidden=matches!(app.mode,Mode::Edit)&&app.fields.get(app.field).is_some_and(|f|is_secret(&f.name,&f.schema));
                 (if matches!(app.mode,Mode::Export){"Export path (no overwrite)"}else{"Edit · Enter save · Alt+Enter newline · Esc cancel"}.into(),if hidden{"•".repeat(app.buffer.chars().count())}else{app.buffer.clone()})

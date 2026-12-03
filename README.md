@@ -100,8 +100,11 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
 - Enter opens an approved read immediately when its arguments are valid. F2
   opens its argument form first. Missing required values also open the form.
 - In a form, `x` validates and submits. Approved reads run directly; other calls
-  ask for `y` to confirm once. Optional blank fields are omitted. Non-string fields accept
+  ask for `y` to confirm once. Unset optional fields are omitted; Delete unsets a field. Non-string fields accept
   JSON values, including nested objects, arrays and null. `r` opens raw JSON.
+- In forms, Enter opens enum choices or toggles booleans; Space also toggles
+  booleans. Required fields are marked, including missing values. Empty strings
+  and null are preserved as explicit values.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
 - F5 reconnects and rediscovers capabilities without retrying calls. Cached
   results remain available; finish text editing before reconnecting.
@@ -142,7 +145,7 @@ CI runs checks and a release build. No remote writes are part of automated tests
 
 ## Current limits
 
-Recursive visual forms, enum pickers, automatic refresh,
+Recursive visual forms, automatic refresh,
 configurable built-in keymaps, in-process server switching, progress
 and subscription UI, full Markdown rendering and expandable JSON trees remain
 follow-up work. Complex fields use JSON editing. External schema references are
