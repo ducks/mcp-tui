@@ -41,7 +41,7 @@ async fn stdio_discovery_forms_resources_and_write_denial() {
         client
             .call(shelves, json!({}), &policy, false)
             .await
-            .is_err()
+            .is_ok()
     );
     assert!(client.read("fixture://guide").await.unwrap()["contents"].is_array());
     assert!(client.prompt("review", json!({"book":"b1"})).await.unwrap()["messages"].is_array());

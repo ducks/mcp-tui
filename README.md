@@ -52,19 +52,45 @@ explicit profile name or path. Edit the external TOML and restart; no rebuild is
 needed. Relative stdio arguments resolve from the launch directory.
 Use `make dev ARGS="profiles run <name-or-path>"` during development.
 
+## Read permissions
+
+User approvals live separately from service profiles, in
+`$XDG_CONFIG_HOME/mcp-tui/permissions.toml` (default
+`~/.config/mcp-tui/permissions.toml`). For example, after verifying these operations:
+
+```toml
+version = 1
+
+[[servers]]
+url = "https://mcp.lounge.ai/mcp"
+approved_reads = ["spaces", "posts", "members"]
+```
+
+An approval applies to the exact URL and tool name, across its arguments. It does
+not follow a profile to a different URL. Profiles and server annotations cannot
+grant approval. Only approve tools whose operations are all reads; do not approve
+a mixed read/write tool. No service permissions ship enabled in the application.
+`--allow-read TOOL` grants the same approval for the current connection, including
+stdio. Stored grants support HTTP endpoints; stdio uses explicit per-run flags.
+`--read-only` blocks all unapproved tools even if you try to confirm them.
+Startup and sidebar movement do not execute tools; Enter or an action key does.
+
 ## Browse
 
 - Generic tools sit under **All tools**, collapsed initially. Enter expands or collapses it; search includes hidden tools. Profile views remain directly accessible.
 - `j/k` or arrows move; Enter opens a view or edits a field; `/` filters navigation.
-- A view opens a form without running anything. `x` validates and reviews; `y`
-  confirms one call. Optional blank fields are omitted. Non-string fields accept
+- Enter opens an approved read immediately when its arguments are valid. F2
+  opens its argument form first. Missing required values also open the form.
+- In a form, `x` validates and submits. Approved reads run directly; other calls
+  ask for `y` to confirm once. Optional blank fields are omitted. Non-string fields accept
   JSON values, including nested objects, arrays and null. `r` opens raw JSON.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
 - Results: `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
   copy (OSC 52; terminal support varies), `e` exports a new private JSON file,
   `b` returns through result history. Esc returns or cancels a pending request.
 - Profile action keys appear in the footer. On Lounge, `o` opens a selected space's
-  posts and then a selected discussion. Actions open another form and confirmation.
+  posts and then a selected discussion. Approved read actions run directly with
+  the selected record’s arguments; other actions open a form and confirmation.
 - `q` quits outside editing; Ctrl+C exits. Narrow terminals hide navigation while
   retaining keyboard selection; below 48×12 the UI requests more space.
 

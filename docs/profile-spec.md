@@ -53,3 +53,7 @@ This accommodates verified envelope variants without guessing. Detail views may
 use labeled columns as fields and bind actions against the complete extracted
 record. Lists/tables bind against the selected array element. Error tool results
 always retain their error content rather than being presented as successful rows.
+
+Read approvals are user configuration in a separate `permissions.toml`, not profile
+fields. An approved read view can run on Enter or a contextual action when its
+arguments validate. F2 opens its form before execution. See `docs/security.md`.

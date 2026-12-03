@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--http', type=int)
+parser.add_argument('--call-log')
 parser.add_argument('--domain', choices=['library', 'weather'], default='library')
 args = parser.parse_args()
 
@@ -59,6 +60,9 @@ def dispatch(message):
         result = {'messages': [{'role': 'user', 'content': {'type': 'text', 'text': 'Review ' + params.get('arguments', {}).get('book', '')}}]}
     elif method == 'tools/call':
         name = params['name']
+        if args.call_log:
+            with open(args.call_log, 'a') as log:
+                log.write(name + '\n')
         values = params.get('arguments', {})
         if name == 'shelves':
             data = {'items': [{'key': 'systems', 'label': 'Systems'}, {'key': 'fiction', 'label': 'Fiction'}]}

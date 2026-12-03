@@ -12,10 +12,15 @@ Controls in the first slice:
   environment is cleared except PATH, HOME, USER, TMPDIR and SYSTEMROOT; stderr is
   discarded so a child cannot directly paint the parent terminal. A subprocess has
   the user's OS privileges: this is consent, not sandboxing.
-- Every tool call needs confirmation. Read-only mode additionally requires each
-  tool name in user-provided `--allow-read`; names and readOnlyHint are never proof.
-  Approvals are connection-local and cannot come from a profile. Resource reads and
-  prompt retrieval also require a gesture/confirmation. Remote servers can still
+- User-approved reads execute on an explicit navigation/submit gesture without a
+  second confirmation. All other tools require confirmation and are blocked in
+  read-only mode. Grants come from `--allow-read` for this connection or the user's
+  separate `permissions.toml`, keyed by exact HTTP URL and tool name. They authorize
+  all valid arguments to that tool, so mixed read/write tools must not be approved.
+  Stored permissions are never loaded from service profiles or server annotations.
+  Changing a profile's URL does not transfer grants; no wildcard matching is used.
+  Stdio grants are per-run flags, avoiding persistent executable/PATH ambiguity.
+  Resource reads and prompt retrieval retain their gesture/confirmation. Remote servers can still
   lie about semantics; the protocol cannot enforce read-only server behavior.
 - HTTPS for remote URLs; plain HTTP only for literal loopback/local development.
   Userinfo, query strings and fragments are rejected. No redirect following by the
@@ -40,7 +45,7 @@ Controls in the first slice:
   Heuristics cannot identify every sensitive field. Raw editing/results are explicit
   disclosure views. Exports are user-chosen, create-new, mode 0600 on Unix, and may
   contain private data. Do not sync exports into public repositories.
-- No automatic tool calls on view display, no polling, no automatic mutation retry.
+- No tool calls on startup or sidebar highlighting, no polling, no automatic mutation retry.
   Cancellation/timeout does not imply rollback. Confirm remote state before retry.
 
 Remaining work: credential-store/authorization-server fault-injection tests,
