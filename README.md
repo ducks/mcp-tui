@@ -103,6 +103,8 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
   ask for `y` to confirm once. Optional blank fields are omitted. Non-string fields accept
   JSON values, including nested objects, arrays and null. `r` opens raw JSON.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
+- F5 reconnects and rediscovers capabilities without retrying calls. Cached
+  results remain available; finish text editing before reconnecting.
 - Results: `/` opens configured server search; `R` refreshes an approved read;
   `]` requests more and `[` returns to the previous page. `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
   copy (OSC 52; terminal support varies), `e` exports a new private JSON file,
@@ -141,7 +143,7 @@ CI runs checks and a release build. No remote writes are part of automated tests
 ## Current limits
 
 Recursive visual forms, enum pickers, automatic refresh,
-configurable built-in keymaps, in-process server switching/reconnection, progress
+configurable built-in keymaps, in-process server switching, progress
 and subscription UI, full Markdown rendering and expandable JSON trees remain
 follow-up work. Complex fields use JSON editing. External schema references are
 not fetched. MCP Apps HTML is never executed. Some operations may request client

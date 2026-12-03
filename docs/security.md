@@ -54,3 +54,7 @@ flood controls, export hardening on non-Unix systems, encrypted optional headles
 credential storage, richer secret-field classification. SDK transport size limits
 are not a comprehensive application resource budget. No claim of a completed
 security audit. Do not turn on dependency-level debug logs for real credentials.
+
+F5 reconnect is explicit and reuses the already approved connection configuration.
+It may restart an approved stdio process, but never retries tool calls or grants
+new permissions. Failed/cancelled reconnection leaves the prior connection in place.

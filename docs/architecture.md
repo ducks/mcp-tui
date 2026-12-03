@@ -48,5 +48,7 @@ Profile rendering never changes the protocol or adds a service-specific branch.
 This initial slice has one connection per process. Configured profiles live in
 `$XDG_CONFIG_HOME/mcp-tui/profiles` (or `~/.config/mcp-tui/profiles`). Switching
 currently means choosing another profile at launch. Independent library callers
-may create multiple connections. Reconnection, multi-server switching, background
+may create multiple connections. F5 replaces a connection only after successful
+handshake/discovery; cached results remain and no call is replayed. Stale tool
+metadata is refreshed before reopening cached results. Multi-server switching, background
 refresh and subscription/progress UI are follow-up work; none is silently simulated.

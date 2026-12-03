@@ -80,3 +80,58 @@ async fn unrelated_server_over_streamable_http() {
     client.close().await;
     process.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn reconnect_after_server_restart_refreshes_catalog_without_tool_retries() {
+    async fn server(port: &str, domain: &str, log: &str) -> (tokio::process::Child, String) {
+        let mut child = tokio::process::Command::new("python3")
+            .args([
+                "examples/mock_server.py",
+                "--http",
+                port,
+                "--domain",
+                domain,
+                "--call-log",
+                log,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let port = lines.next_line().await.unwrap().unwrap();
+        (child, port)
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("calls");
+    let log = path.to_str().unwrap();
+    let (mut process, port) = server("0", "weather", log).await;
+    let config = Server::http(format!("http://127.0.0.1:{port}/mcp"));
+    let mut client = Client::connect(&config, &Policy::default()).await.unwrap();
+    let catalog = client.discover().await.unwrap();
+    client
+        .call(
+            &catalog.tools[0],
+            json!({"city":"Portland"}),
+            &Policy::default(),
+            true,
+        )
+        .await
+        .unwrap();
+    process.kill().await.unwrap();
+    process.wait().await.unwrap();
+    let (mut restarted, _) = server(&port, "library", log).await;
+    let fresh = client.reconnect(&Policy::default()).await.unwrap();
+    assert!(fresh.tools.iter().any(|t| t["name"] == "shelves"));
+    assert!(!fresh.tools.iter().any(|t| t["name"] == "forecast"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "forecast\n");
+    let shelves = fresh.tools.iter().find(|t| t["name"] == "shelves").unwrap();
+    assert!(
+        client
+            .call(shelves, json!({}), &Policy::default(), true)
+            .await
+            .is_ok()
+    );
+    client.close().await;
+    restarted.kill().await.unwrap();
+}

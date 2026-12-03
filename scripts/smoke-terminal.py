@@ -37,6 +37,9 @@ with tempfile.TemporaryDirectory() as directory:
         app.send(b'\r')
         app.wait('Systems')
         assert calls(log) == ['shelves']
+        app.send(b'\x1b[15~')  # F5 reconnect; discovery must not retry reads.
+        app.wait('Reconnected')
+        assert calls(log) == ['shelves']
         app.send(b'\r')
         app.wait('Small Systems')
         assert calls(log) == ['shelves', 'books']

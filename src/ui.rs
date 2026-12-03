@@ -61,6 +61,7 @@ struct App {
     entries: Vec<Entry>,
     selected: usize,
     tools_expanded: bool,
+    rediscovered: bool,
     filter: String,
     mode: Mode,
     fields: Vec<Field>,
@@ -94,10 +95,26 @@ impl App {
             .map(|(i, _)| i)
             .collect()
     }
-    fn open(&mut self, entry: Entry, mut args: Value, policy: &Policy, edit: bool) {
+    fn open(&mut self, mut entry: Entry, mut args: Value, policy: &Policy, edit: bool) {
         if matches!(entry.kind, Kind::ToolsGroup) {
             self.tools_expanded = !self.tools_expanded;
             return;
+        }
+        if let Kind::Tool(tool) = &entry.kind
+            && self.rediscovered
+        {
+            let name = tool["name"].as_str();
+            let fresh = self
+                .entries
+                .iter()
+                .find(|e| matches!(&e.kind,Kind::Tool(t) if t["name"].as_str()==name));
+            if let Some(fresh) = fresh {
+                entry.kind = fresh.kind.clone();
+                entry.schema = fresh.schema.clone();
+            } else {
+                self.status = "Tool is no longer available; choose another view".into();
+                return;
+            }
         }
         self.refreshing = false;
         if let Some(view) = &entry.view {
@@ -339,18 +356,7 @@ impl Drop for Restore {
     }
 }
 
-pub async fn run(
-    client: Client,
-    catalog: Catalog,
-    profile: Option<Profile>,
-    policy: Policy,
-    destination: String,
-) -> Result<()> {
-    if !std::io::stdin().is_terminal() {
-        anyhow::bail!(
-            "The TUI requires an interactive terminal; use doctor for a connectivity check"
-        );
-    }
+fn build_entries(catalog: &Catalog, profile: Option<&Profile>) -> Vec<Entry> {
     let mut entries = Vec::new();
     if let Some(p) = &profile {
         for v in &p.views {
@@ -418,6 +424,22 @@ pub async fn run(
     for t in &catalog.templates {
         entries.push(Entry{title:format!("Template · {}",t["name"].as_str().unwrap_or("?")),description:format!("{}\nEnter the expanded resource URI explicitly.",t["uriTemplate"].as_str().unwrap_or_default()),schema:json!({"type":"object","properties":{"uri":{"type":"string"}},"required":["uri"]}),kind:Kind::Template,view:None});
     }
+    entries
+}
+
+pub async fn run(
+    mut client: Client,
+    catalog: Catalog,
+    profile: Option<Profile>,
+    policy: Policy,
+    destination: String,
+) -> Result<()> {
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!(
+            "The TUI requires an interactive terminal; use doctor for a connectivity check"
+        );
+    }
+    let entries = build_entries(&catalog, profile.as_ref());
     let title = profile
         .as_ref()
         .map(|p| p.profile.name.as_str())
@@ -427,6 +449,7 @@ pub async fn run(
         entries,
         selected: 0,
         tools_expanded: false,
+        rediscovered: false,
         filter: String::new(),
         mode: Mode::Browse,
         fields: vec![],
@@ -454,9 +477,10 @@ pub async fn run(
         &mut terminal,
         &mut events,
         &mut app,
-        &client,
+        &mut client,
         &policy,
         &title,
+        profile.as_ref(),
     )
     .await;
     drop(guard);
@@ -468,9 +492,10 @@ async fn event_loop(
     terminal: &mut DefaultTerminal,
     events: &mut EventStream,
     app: &mut App,
-    client: &Client,
+    client: &mut Client,
     policy: &Policy,
     title: &str,
+    profile: Option<&Profile>,
 ) -> Result<()> {
     loop {
         if matches!(app.mode, Mode::Pending { .. })
@@ -482,7 +507,10 @@ async fn event_loop(
                 Mode::Form
             };
             app.refreshing = false;
-            app.status = clean(&error.to_string());
+            app.status = format!(
+                "{} · F5 reconnect (no automatic retry)",
+                clean(&error.to_string())
+            );
         }
         draw(terminal, app, title, policy.read_only)?;
         let Some(event) = events.next().await else {
@@ -494,6 +522,45 @@ async fn event_loop(
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             break;
+        }
+        if key.code == KeyCode::F(5) {
+            if matches!(
+                app.mode,
+                Mode::Edit | Mode::Raw | Mode::Export | Mode::Query
+            ) {
+                app.status = "Finish or cancel editing before reconnecting".into();
+                continue;
+            }
+            app.status = "Reconnecting… Esc cancels. No calls will be retried.".into();
+            draw(terminal, app, title, policy.read_only)?;
+            let reconnect = client.reconnect(policy);
+            tokio::pin!(reconnect);
+            let response = loop {
+                tokio::select! {
+                    value=&mut reconnect=>break Some(value),
+                    event=events.next()=>{
+                        if matches!(event,Some(Ok(Event::Key(k))) if k.code==KeyCode::Esc || (k.code==KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))) || event.is_none(){break None;}
+                    }
+                }
+            };
+            match response {
+                Some(Ok(catalog)) => {
+                    app.entries = build_entries(&catalog, profile);
+                    app.rediscovered = true;
+                    app.selected = app.selected.min(app.visible().len().saturating_sub(1));
+                    app.mode = if app.result.is_some() {
+                        Mode::Result
+                    } else {
+                        Mode::Browse
+                    };
+                    app.status = "Reconnected; capabilities refreshed. No calls retried.".into();
+                }
+                Some(Err(error)) => {
+                    app.status = format!("Reconnect failed: {}", clean(&error.to_string()))
+                }
+                None => app.status = "Reconnect cancelled; previous connection retained".into(),
+            }
+            continue;
         }
         let outcome: Result<()> = async {
             match &app.mode {
@@ -802,7 +869,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
             return;
         }
         let regions=Layout::vertical([Constraint::Length(3),Constraint::Min(3),Constraint::Length(3)]).split(area);
-        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {}\n{}",if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
+        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {} · F5 Reconnect\n{}",if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
         let panes=Layout::horizontal([Constraint::Percentage(if area.width<80 {0}else{28}),Constraint::Min(1)]).split(regions[1]);
         let visible=app.visible();
         let items:Vec<_>=visible.iter().map(|i|{
@@ -822,7 +889,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                 (format!("Browse / {}",app.filter),body)
             },
             Mode::Query => ("Search server · Enter submit · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\n/: filter navigation\nForm: x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, / search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\n/: filter navigation\nForm: x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, / search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){
@@ -892,6 +959,7 @@ mod tests {
             entries: vec![],
             selected: 0,
             tools_expanded: false,
+            rediscovered: false,
             filter: String::new(),
             mode: Mode::Browse,
             fields: vec![],
@@ -1065,5 +1133,18 @@ mod tests {
         assert_eq!(app.result.as_ref().unwrap().value, before);
         assert!(matches!(app.mode, Mode::Result));
         assert!(app.history.is_empty());
+    }
+    #[test]
+    fn cached_tools_cannot_run_after_disappearing_on_reconnect() {
+        let mut app = app();
+        app.rediscovered = true;
+        app.mode = Mode::Result;
+        let policy = Policy {
+            approved_reads: ["browse".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        app.open(entry(json!({"type":"object"})), json!({}), &policy, false);
+        assert!(matches!(app.mode, Mode::Result));
+        assert!(app.status.contains("no longer available"));
     }
 }
