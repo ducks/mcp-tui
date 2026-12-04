@@ -15,7 +15,7 @@
         buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.dbus ];
         nativeCheckInputs = [ pkgs.python3 ];
         # The network sandbox disallows loopback sockets; run transport tests in make check.
-        checkFlags = [ "--skip=unrelated_server_over_streamable_http" ];
+        checkFlags = [ "--skip=unrelated_server_over_streamable_http" "--skip=reconnect_after_server_restart_refreshes_catalog_without_tool_retries" ];
       };
     });
     devShells = each (system: let pkgs = import nixpkgs { inherit system; }; in {

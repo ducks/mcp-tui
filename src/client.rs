@@ -15,6 +15,7 @@ use std::{process::Stdio, time::Duration};
 pub struct Client {
     service: RunningService<RoleClient, ()>,
     timeout: Duration,
+    server: Server,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
@@ -77,7 +78,28 @@ impl Client {
         })
         .await
         .context("Connection timed out")??;
-        Ok(Self { service, timeout })
+        Ok(Self {
+            service,
+            timeout,
+            server: server.clone(),
+        })
+    }
+    /// Replace the connection only after a full handshake and discovery succeeds.
+    /// No tool invocation is retried, including approved reads.
+    pub async fn reconnect(&mut self, policy: &Policy) -> Result<Catalog> {
+        let replacement = Self::connect(&self.server, policy).await?;
+        let catalog = match replacement.discover().await {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                replacement.close().await;
+                return Err(error);
+            }
+        };
+        let old = std::mem::replace(self, replacement);
+        tokio::spawn(async move {
+            old.close().await;
+        });
+        Ok(catalog)
     }
     pub async fn discover(&self) -> Result<Catalog> {
         tokio::time::timeout(self.timeout, async {
@@ -167,6 +189,6 @@ impl Client {
         )?)
     }
     pub async fn close(self) {
-        let _ = self.service.cancel().await;
+        let _ = tokio::time::timeout(self.timeout, self.service.cancel()).await;
     }
 }
