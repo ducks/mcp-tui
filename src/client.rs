@@ -87,7 +87,11 @@ impl Client {
     /// Replace the connection only after a full handshake and discovery succeeds.
     /// No tool invocation is retried, including approved reads.
     pub async fn reconnect(&mut self, policy: &Policy) -> Result<Catalog> {
-        let replacement = Self::connect(&self.server, policy).await?;
+        self.switch(&self.server.clone(), policy).await
+    }
+    /// Connect/discover before replacing the old connection. Does not call tools.
+    pub async fn switch(&mut self, server: &Server, policy: &Policy) -> Result<Catalog> {
+        let replacement = Self::connect(server, policy).await?;
         let catalog = match replacement.discover().await {
             Ok(catalog) => catalog,
             Err(error) => {

@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use mcp_tui::{
     client::Client,
+    config::directory as config_dir,
     profile::{Profile, Server},
     security::{Permissions, Policy, clean},
 };
@@ -73,14 +74,6 @@ fn resolve(name: &str) -> Result<Profile> {
     let base = config_dir();
     let path = base.join("profiles").join(format!("{name}.toml"));
     Profile::load(&path).with_context(|| format!("No profile at {}", path.display()))
-}
-fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-        })
-        .join("mcp-tui")
 }
 fn list_profiles() -> Result<()> {
     let dir = config_dir().join("profiles");

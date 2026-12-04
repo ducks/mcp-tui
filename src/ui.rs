@@ -5,10 +5,11 @@ use futures::StreamExt;
 use mcp_tui::{
     browse,
     client::{Catalog, Client},
+    config,
     profile::{Profile, Renderer, View, bind},
     render,
     schema::{self, Field},
-    security::{Policy, clean},
+    security::{Permissions, Policy, clean},
 };
 use ratatui::{
     DefaultTerminal,
@@ -47,6 +48,15 @@ struct ResultPage {
 }
 enum Mode {
     Browse,
+    Servers {
+        choices: Vec<config::ProfileChoice>,
+        selected: usize,
+    },
+    SwitchConfirm(Box<Profile>),
+    Switching {
+        next: Box<Profile>,
+        policy: Policy,
+    },
     Form,
     Edit,
     Choose {
@@ -383,6 +393,40 @@ impl App {
             }
         }
     }
+    fn queue_switch(&mut self, next: Profile, read_only: bool, approve_stdio: bool) -> Result<()> {
+        let permissions = Permissions::load(&config::directory().join("permissions.toml"))?;
+        let mut policy = config::switch_policy(&next, read_only, &permissions);
+        if next.server.transport == "stdio" && !approve_stdio {
+            self.mode = Mode::SwitchConfirm(Box::new(next));
+            return Ok(());
+        }
+        policy.allow_stdio = approve_stdio;
+        self.mode = Mode::Switching {
+            next: Box::new(next),
+            policy,
+        };
+        Ok(())
+    }
+    fn install_profile(&mut self, catalog: &Catalog, profile: &Profile) {
+        self.entries = build_entries(catalog, Some(profile));
+        self.rediscovered = true;
+        self.destination = profile.server.destination();
+        self.selected = 0;
+        self.tools_expanded = false;
+        self.filter.clear();
+        self.fields.clear();
+        self.form_args = json!({});
+        self.field = 0;
+        self.buffer.clear();
+        self.active = None;
+        self.result = None;
+        self.history.clear();
+        self.raw = false;
+        self.scroll = 0;
+        self.refreshing = false;
+        self.mode = Mode::Browse;
+        self.status = "Connected to selected profile; no tools executed".into();
+    }
     fn arguments(&self) -> Result<Value> {
         let mut args = self.form_args.clone();
         if let Some(object) = args.as_object_mut() {
@@ -499,8 +543,8 @@ fn build_entries(catalog: &Catalog, profile: Option<&Profile>) -> Vec<Entry> {
 pub async fn run(
     mut client: Client,
     catalog: Catalog,
-    profile: Option<Profile>,
-    policy: Policy,
+    mut profile: Option<Profile>,
+    mut policy: Policy,
     destination: String,
 ) -> Result<()> {
     if !std::io::stdin().is_terminal() {
@@ -509,7 +553,7 @@ pub async fn run(
         );
     }
     let entries = build_entries(&catalog, profile.as_ref());
-    let title = profile
+    let mut title = profile
         .as_ref()
         .map(|p| p.profile.name.as_str())
         .unwrap_or("Generic MCP")
@@ -547,9 +591,9 @@ pub async fn run(
         &mut events,
         &mut app,
         &mut client,
-        &policy,
-        &title,
-        profile.as_ref(),
+        &mut policy,
+        &mut title,
+        &mut profile,
     )
     .await;
     drop(guard);
@@ -562,11 +606,59 @@ async fn event_loop(
     events: &mut EventStream,
     app: &mut App,
     client: &mut Client,
-    policy: &Policy,
-    title: &str,
-    profile: Option<&Profile>,
+    policy: &mut Policy,
+    title: &mut String,
+    profile: &mut Option<Profile>,
 ) -> Result<()> {
     loop {
+        if let Mode::Switching {
+            next,
+            policy: next_policy,
+        } = &app.mode
+        {
+            let next = next.clone();
+            let next_policy = next_policy.clone();
+            app.status = "Connecting to selected profile… Esc cancels".into();
+            draw(terminal, app, title, policy.read_only)?;
+            let connect = client.switch(&next.server, &next_policy);
+            tokio::pin!(connect);
+            let response = loop {
+                tokio::select! {
+                    result=&mut connect=>break Some(result),
+                    event=events.next()=>{
+                        if matches!(event,Some(Ok(Event::Key(k))) if k.code==KeyCode::Esc || (k.code==KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))) || event.is_none(){break None;}
+                    }
+                }
+            };
+            match response {
+                Some(Ok(catalog)) => {
+                    app.install_profile(&catalog, &next);
+                    *title = next.profile.name.clone();
+                    *policy = next_policy.clone();
+                    *profile = Some((*next).clone());
+                }
+                Some(Err(error)) => {
+                    app.mode = if app.result.is_some() {
+                        Mode::Result
+                    } else {
+                        Mode::Browse
+                    };
+                    app.status = format!(
+                        "Switch failed; previous connection retained: {}",
+                        clean(&error.to_string())
+                    );
+                }
+                None => {
+                    app.mode = if app.result.is_some() {
+                        Mode::Result
+                    } else {
+                        Mode::Browse
+                    };
+                    app.status = "Switch cancelled; previous connection retained".into();
+                }
+            }
+        }
+
         if matches!(app.mode, Mode::Pending { .. })
             && let Err(error) = execute_pending(terminal, events, app, client, policy, title).await
         {
@@ -591,6 +683,32 @@ async fn event_loop(
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             break;
+        }
+        if key.code == KeyCode::F(6) {
+            if matches!(
+                app.mode,
+                Mode::Edit
+                    | Mode::Choose { .. }
+                    | Mode::Raw
+                    | Mode::Export
+                    | Mode::Query
+                    | Mode::Filter
+            ) {
+                app.status = "Finish or cancel editing before switching profiles".into();
+                continue;
+            }
+            match config::choices(&config::directory().join("profiles")) {
+                Ok(choices) => {
+                    app.mode = Mode::Servers {
+                        choices,
+                        selected: 0,
+                    }
+                }
+                Err(error) => {
+                    app.status = format!("Cannot list profiles: {}", clean(&error.to_string()))
+                }
+            }
+            continue;
         }
         if key.code == KeyCode::F(5) {
             if matches!(
@@ -619,7 +737,7 @@ async fn event_loop(
             };
             match response {
                 Some(Ok(catalog)) => {
-                    app.entries = build_entries(&catalog, profile);
+                    app.entries = build_entries(&catalog, profile.as_ref());
                     app.rediscovered = true;
                     app.selected = app.selected.min(app.visible().len().saturating_sub(1));
                     app.mode = if app.result.is_some() {
@@ -638,6 +756,51 @@ async fn event_loop(
         }
         let outcome: Result<()> = async {
             match &app.mode {
+                Mode::Switching { .. } => unreachable!("Switch dispatched before input"),
+                Mode::SwitchConfirm(next) => match key.code {
+                    KeyCode::Char('y') => {
+                        app.queue_switch(*next.clone(), policy.read_only, true)?
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') => {
+                        app.mode = if app.result.is_some() {
+                            Mode::Result
+                        } else {
+                            Mode::Browse
+                        }
+                    }
+                    _ => {}
+                },
+                Mode::Servers { choices, selected } => match key.code {
+                    KeyCode::Esc => {
+                        app.mode = if app.result.is_some() {
+                            Mode::Result
+                        } else {
+                            Mode::Browse
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        app.mode = Mode::Servers {
+                            choices: choices.clone(),
+                            selected: (selected + 1).min(choices.len().saturating_sub(1)),
+                        }
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        app.mode = Mode::Servers {
+                            choices: choices.clone(),
+                            selected: selected.saturating_sub(1),
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(choice) = choices.get(*selected) {
+                            let next = choice
+                                .profile
+                                .clone()
+                                .map_err(|e| anyhow::anyhow!("Invalid profile: {}", e))?;
+                            app.queue_switch(next, policy.read_only, false)?;
+                        }
+                    }
+                    _ => {}
+                },
                 Mode::Help => app.mode = Mode::Browse,
                 Mode::Filter => match key.code {
                     KeyCode::Esc => app.mode = Mode::Result,
@@ -997,7 +1160,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
             return;
         }
         let regions=Layout::vertical([Constraint::Length(3),Constraint::Min(3),Constraint::Length(3)]).split(area);
-        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {} · F5 Reconnect\n{}",if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
+        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {} · F5 Reconnect · F6 Profiles\n{}",if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
         let panes=Layout::horizontal([Constraint::Percentage(if area.width<80 {0}else{28}),Constraint::Min(1)]).split(regions[1]);
         let visible=app.visible();
         let items:Vec<_>=visible.iter().map(|i|{
@@ -1012,13 +1175,19 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
         let mut state=ListState::default().with_selected(Some(app.selected));
         frame.render_stateful_widget(List::new(items).block(Block::bordered().title("Navigation")).highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan)),panes[0],&mut state);
         let (heading,body)=match &app.mode {
+            Mode::Servers{choices,selected}=>("Profiles · j/k move · Enter connect · Esc cancel".into(),
+                if choices.is_empty(){format!("No profiles found in {}",config::directory().join("profiles").display())}else{
+                    choices.iter().enumerate().map(|(i,c)|format!("{} {}\n  {}",if i==*selected{"›"}else{" "},
+                        c.profile.as_ref().map(|p|format!("{} · {}",p.profile.name,p.server.destination())).unwrap_or_else(|_|"INVALID PROFILE".into()),c.path.display())).collect::<Vec<_>>().join("\n\n")}),
+            Mode::SwitchConfirm(next)=>("Approve local server launch?".into(),format!("{}\n{}\n\ny Launch and connect · n Cancel\nRead permissions from the previous connection will not transfer.",next.profile.name,next.server.destination())),
+            Mode::Switching{next,..}=>("Connecting".into(),format!("{}\n{}\nEsc cancels",next.profile.name,next.server.destination())),
             Mode::Browse|Mode::Search=>{
                 let body=app.selected_entry().map(|e|if matches!(e.kind,Kind::ToolsGroup) || e.view.is_some(){format!("{}\n\n{}",e.title,e.description)}else{format!("{}\n\n{}\n\nInput schema\n{}",e.title,e.description,render::raw(&e.schema))}).unwrap_or_else(||"No matching capabilities".into());
                 (format!("Browse / {}",app.filter),body)
             },
             Mode::Filter => ("Filter loaded rows · Enter apply · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
             Mode::Query => ("Search server · Enter submit · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\n/: filter navigation\nForm: Enter edit/choose/toggle, Space boolean, Delete unset, x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: Ctrl+F filters loaded rows; j/k scroll/select, / server search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\nF6: switch configured profiles; permissions stay destination-scoped\n/: filter navigation\nForm: Enter edit/choose/toggle, Space boolean, Delete unset, x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: Ctrl+F filters loaded rows; j/k scroll/select, / server search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){

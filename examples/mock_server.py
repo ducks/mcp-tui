@@ -8,8 +8,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 parser = argparse.ArgumentParser()
 parser.add_argument('--http', type=int)
 parser.add_argument('--call-log')
+parser.add_argument('--startup-log')
 parser.add_argument('--domain', choices=['library', 'weather'], default='library')
 args = parser.parse_args()
+if args.startup_log:
+    with open(args.startup_log, 'a') as log:
+        log.write('started\n')
 
 
 def tool(name, description, properties, required=()):

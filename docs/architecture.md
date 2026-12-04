@@ -18,6 +18,7 @@ stdio subprocess / Streamable HTTP
 - `schema`: form fields and full JSON Schema validation with no remote retrieval.
 - `profile`: strict versioned TOML, explicit JSON Pointer mappings and actions.
 - `browse`: pure search/pagination argument transformations, without network access.
+- `config`: external profile discovery and destination-scoped switch policy.
 - `security`: user-owned permission policy, transport validation, terminal text.
 - `render`: conservative content conversion, explicit profile extraction.
 - `ui`: event handling, forms, consent, results and navigation history.
@@ -45,10 +46,16 @@ Profile rendering never changes the protocol or adds a service-specific branch.
 
 ## Incremental boundaries
 
-This initial slice has one connection per process. Configured profiles live in
-`$XDG_CONFIG_HOME/mcp-tui/profiles` (or `~/.config/mcp-tui/profiles`). Switching
-currently means choosing another profile at launch. Independent library callers
-may create multiple connections. F5 replaces a connection only after successful
-handshake/discovery; cached results remain and no call is replayed. Stale tool
-metadata is refreshed before reopening cached results. Multi-server switching, background
-refresh and subscription/progress UI are follow-up work; none is silently simulated.
+The terminal maintains one active connection. Configured profiles live in
+`$XDG_CONFIG_HOME/mcp-tui/profiles` (or `~/.config/mcp-tui/profiles`). F6 lists
+validated profiles and destinations; selecting one connects and discovers before
+replacing the active connection. Failure or cancellation retains the old connection.
+Successful switching clears old results/history and loads only the new destination's
+persistent read grants, preserving read-only mode. Local process launches require
+fresh approval. No tools execute during switching. Independent library callers may
+create multiple connections through the UI-independent client.
+
+F5 reconnects the current server only after successful handshake/discovery; cached
+results remain and no call is replayed. Stale tool metadata is refreshed before
+reopening cached results. Background refresh and subscription/progress UI remain
+follow-up work.
