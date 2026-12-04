@@ -207,3 +207,25 @@ pub fn markdown(text: &str) -> String {
     }
     clean(out.trim())
 }
+
+/// Map displayed rows back to original records so actions bind the right record.
+pub fn record_indices(result: &Value, view: &View, query: &str) -> Result<Vec<usize>> {
+    let query = query.to_lowercase();
+    Ok(records(result, view)?
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            let text = if view.columns.is_empty() {
+                cell(Some(row))
+            } else {
+                view.columns
+                    .iter()
+                    .map(|c| cell(row.pointer(&c.pointer)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            text.to_lowercase().contains(&query)
+        })
+        .map(|(i, _)| i)
+        .collect())
+}

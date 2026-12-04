@@ -22,7 +22,7 @@
   tools expose the needed operations. Keep account/plan restrictions visible.
 - Recursive forms and richer multiline editing. Typed enum/boolean controls,
   required-field markers and explicit unset are implemented.
-- Rich Markdown styling and interactive JSON trees; client-side result filtering.
+- Rich Markdown styling and interactive JSON trees. Local result filtering is implemented.
 - Additional service profiles with verified pagination contracts.
 - Progress and list-change notifications, explicit reconnect and connection switching.
 - Rate-limit-aware caching beyond the current explicit read refresh and history.

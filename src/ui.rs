@@ -41,6 +41,7 @@ struct ResultPage {
     value: Value,
     args: Value,
     row: usize,
+    filter: String,
     scroll: u16,
     raw: bool,
 }
@@ -61,6 +62,7 @@ enum Mode {
     Result,
     Search,
     Query,
+    Filter,
     Export,
     Help,
 }
@@ -180,6 +182,9 @@ impl App {
             return Ok(());
         };
         let record = if matches!(view.renderer, Renderer::List | Renderer::Table) {
+            if !render::record_indices(&page.value, view, &page.filter)?.contains(&page.row) {
+                anyhow::bail!("No selected visible record");
+            }
             render::records(&page.value, view)?
                 .get(page.row)
                 .context("No selected record")?
@@ -275,6 +280,7 @@ impl App {
             return Ok(());
         }
         let mut row = 0;
+        let mut filter = String::new();
         let mut scroll = 0;
         let mut raw = false;
         if let Some(mut old) = self.result.take() {
@@ -282,6 +288,7 @@ impl App {
             old.raw = self.raw;
             if self.refreshing {
                 row = old.row;
+                filter = old.filter.clone();
                 scroll = old.scroll;
                 raw = old.raw;
                 if let Some(view) = &entry.view
@@ -313,13 +320,68 @@ impl App {
             value,
             args: args.clone(),
             row,
+            filter,
             scroll,
             raw,
         });
+        if let Some(page) = &mut self.result
+            && !page.filter.is_empty()
+            && let Some(view) = &page.entry.view
+            && let Ok(indices) = render::record_indices(&page.value, view, &page.filter)
+            && !indices.contains(&page.row)
+        {
+            page.row = indices.first().copied().unwrap_or(0);
+        }
         self.mode = Mode::Result;
         self.raw = raw;
         self.scroll = scroll;
         Ok(())
+    }
+    fn begin_filter(&mut self) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let view = page
+            .entry
+            .view
+            .as_ref()
+            .context("Local filtering needs a list/table profile")?;
+        if !matches!(view.renderer, Renderer::List | Renderer::Table) {
+            anyhow::bail!("Local filtering needs a list/table view");
+        }
+        self.buffer = page.filter.clone();
+        self.mode = Mode::Filter;
+        Ok(())
+    }
+    fn apply_filter(&mut self) -> Result<()> {
+        let page = self.result.as_mut().context("No result")?;
+        let view = page.entry.view.as_ref().context("No view")?;
+        let indices = render::record_indices(&page.value, view, &self.buffer)?;
+        page.filter = self.buffer.clone();
+        if !indices.contains(&page.row) {
+            page.row = indices.first().copied().unwrap_or(0);
+        }
+        self.scroll = 0;
+        self.mode = Mode::Result;
+        self.status = format!(
+            "{} loaded rows match · Ctrl+F to change/clear",
+            indices.len()
+        );
+        Ok(())
+    }
+    fn move_row(&mut self, down: bool) {
+        if let Some(page) = &mut self.result
+            && let Some(view) = &page.entry.view
+            && let Ok(indices) = render::record_indices(&page.value, view, &page.filter)
+        {
+            let position = indices.iter().position(|i| *i == page.row).unwrap_or(0);
+            let next = if down {
+                (position + 1).min(indices.len().saturating_sub(1))
+            } else {
+                position.saturating_sub(1)
+            };
+            if let Some(row) = indices.get(next) {
+                page.row = *row;
+            }
+        }
     }
     fn arguments(&self) -> Result<Value> {
         let mut args = self.form_args.clone();
@@ -533,7 +595,12 @@ async fn event_loop(
         if key.code == KeyCode::F(5) {
             if matches!(
                 app.mode,
-                Mode::Edit | Mode::Choose { .. } | Mode::Raw | Mode::Export | Mode::Query
+                Mode::Edit
+                    | Mode::Choose { .. }
+                    | Mode::Raw
+                    | Mode::Export
+                    | Mode::Query
+                    | Mode::Filter
             ) {
                 app.status = "Finish or cancel editing before reconnecting".into();
                 continue;
@@ -572,6 +639,18 @@ async fn event_loop(
         let outcome: Result<()> = async {
             match &app.mode {
                 Mode::Help => app.mode = Mode::Browse,
+                Mode::Filter => match key.code {
+                    KeyCode::Esc => app.mode = Mode::Result,
+                    KeyCode::Enter => app.apply_filter()?,
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.buffer.clear()
+                    }
+                    KeyCode::Backspace => {
+                        app.buffer.pop();
+                    }
+                    KeyCode::Char(c) => app.buffer.push(c),
+                    _ => {}
+                },
                 Mode::Query => match key.code {
                     KeyCode::Esc => app.mode = Mode::Result,
                     KeyCode::Enter => app.submit_query(policy)?,
@@ -727,6 +806,9 @@ async fn event_loop(
                     _ => {}
                 },
                 Mode::Result => match key.code {
+                    KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.begin_filter()?
+                    }
                     KeyCode::Char('R') => app.refresh(policy)?,
                     KeyCode::Char('/') => app.begin_query()?,
                     KeyCode::Char(']') => app.more(policy)?,
@@ -773,18 +855,11 @@ async fn event_loop(
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
                         app.scroll = app.scroll.saturating_add(1);
-                        if let Some(page) = &mut app.result
-                            && let Some(view) = &page.entry.view
-                            && let Ok(rows) = render::records(&page.value, view)
-                        {
-                            page.row = (page.row + 1).min(rows.len().saturating_sub(1));
-                        }
+                        app.move_row(true);
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
                         app.scroll = app.scroll.saturating_sub(1);
-                        if let Some(page) = &mut app.result {
-                            page.row = page.row.saturating_sub(1);
-                        }
+                        app.move_row(false);
                     }
                     KeyCode::Enter => app.open_action(None, policy)?,
                     KeyCode::Char(c) => app.open_action(Some(&c.to_string()), policy)?,
@@ -941,8 +1016,9 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                 let body=app.selected_entry().map(|e|if matches!(e.kind,Kind::ToolsGroup) || e.view.is_some(){format!("{}\n\n{}",e.title,e.description)}else{format!("{}\n\n{}\n\nInput schema\n{}",e.title,e.description,render::raw(&e.schema))}).unwrap_or_else(||"No matching capabilities".into());
                 (format!("Browse / {}",app.filter),body)
             },
+            Mode::Filter => ("Filter loaded rows · Enter apply · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
             Mode::Query => ("Search server · Enter submit · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\n/: filter navigation\nForm: Enter edit/choose/toggle, Space boolean, Delete unset, x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, / search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\n/: filter navigation\nForm: Enter edit/choose/toggle, Space boolean, Delete unset, x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: Ctrl+F filters loaded rows; j/k scroll/select, / server search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){
@@ -970,7 +1046,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                     if let Some(view)=&page.entry.view
                         && !view.actions.is_empty(){text.push_str(&format!("\n\nSelected record: {}\n",page.row+1));for a in &view.actions{text.push_str(&format!("{} {}\n",a.key,a.title));}}
                     let crumbs=app.history.iter().map(|h|h.entry.title.as_str()).chain(std::iter::once(page.entry.title.as_str())).collect::<Vec<_>>().join(" › ");
-                    (crumbs,text)
+                    (if page.filter.is_empty(){crumbs}else{format!("{crumbs} · Filter: {}",page.filter)},text)
                 } else {("Result".into(),String::new())}
             }
         };
@@ -983,16 +1059,17 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
             && matches!(view.renderer,Renderer::List|Renderer::Table)
             && let Ok(records)=render::records(&page.value,view) {
                 let widths=vec![Constraint::Ratio(1,view.columns.len().max(1) as u32);view.columns.len().max(1)];
-                let rows=records.iter().map(|record| Row::new(if view.columns.is_empty(){vec![render::cell(Some(record))]}else{view.columns.iter().map(|c|render::cell(record.pointer(&c.pointer))).collect()}));
+                let visible=render::record_indices(&page.value,view,&page.filter).unwrap_or_default();
+                let rows=visible.iter().map(|i|&records[*i]).map(|record| Row::new(if view.columns.is_empty(){vec![render::cell(Some(record))]}else{view.columns.iter().map(|c|render::cell(record.pointer(&c.pointer))).collect()}));
                 let header=Row::new(view.columns.iter().map(|c|clean(&c.title))).style(Style::default().fg(Color::Cyan));
-                let mut selection=TableState::default().with_selected(Some(page.row));
+                let mut selection=TableState::default().with_selected(visible.iter().position(|i|*i==page.row));
                 frame.render_stateful_widget(Table::new(rows,widths).header(header).row_highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan)).highlight_symbol("› ").block(Block::bordered().title(clean(&heading))),panes[1],&mut selection);
                 tabular=true;
         }
         if !tabular { frame.render_widget(Paragraph::new(clean(&body)).wrap(Wrap{trim:false}).scroll((scroll,0)).block(Block::bordered().title(clean(&heading))),panes[1]); }
         let hints=if matches!(app.mode,Mode::Result) {
             let actions=app.result.as_ref().and_then(|p|p.entry.view.as_ref()).map(|v|v.actions.iter().map(|a|format!("{} {}",if v.default_action.as_deref()==Some(&a.key){format!("Enter/{}",a.key)}else{a.key.clone()},a.title)).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
-            format!("{actions} · / Search · R Refresh · ] More · [ Prev · F2 Args · b Back")
+            format!("{actions} · Ctrl+F Filter · / Search · R Refresh · ] More · [ Prev · F2 Args · b Back")
         } else { "j/k Move · Enter Open · F2 Arguments · / Search · ? Help · Esc Back · q Quit".into() };
         frame.render_widget(Paragraph::new(clean(&format!("{}\n{}",app.status,hints))).wrap(Wrap{trim:false}).style(Style::default().fg(Color::Yellow)).block(Block::default().borders(Borders::TOP)),regions[2]);
     })?;
@@ -1108,6 +1185,7 @@ mod tests {
             value: json!({"structuredContent":{"items":[{"key":"systems"},{"key":"fiction"}]}}),
             args: json!({}),
             row: 1,
+            filter: String::new(),
             scroll: 7,
             raw: true,
         };
@@ -1158,6 +1236,7 @@ mod tests {
             args: json!({"shelf":"systems","offset":0,"limit":2}),
             value: json!({"structuredContent":{"items":[{"book_key":"a"},{"book_key":"b"}]}}),
             row: 1,
+            filter: String::new(),
             scroll: 0,
             raw: false,
         });
@@ -1201,5 +1280,45 @@ mod tests {
         app.open(entry(json!({"type":"object"})), json!({}), &policy, false);
         assert!(matches!(app.mode, Mode::Result));
         assert!(app.status.contains("no longer available"));
+    }
+    #[test]
+    fn local_filter_keeps_action_bindings_and_blocks_empty_selection() {
+        let p = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+        let mut app = app();
+        app.entries = p
+            .views
+            .iter()
+            .map(|v| Entry {
+                title: v.title.clone(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+                kind: Kind::Tool(json!({"name":v.tool})),
+                view: Some(v.clone()),
+            })
+            .collect();
+        app.result = Some(ResultPage {
+            entry: app.entries[0].clone(),
+            args: json!({}),
+            value: json!({"structuredContent":{"items":[{"key":"systems","label":"Systems"},{"key":"fiction","label":"Fiction"}]}}),
+            row: 0,
+            filter: String::new(),
+            scroll: 0,
+            raw: false,
+        });
+        app.buffer = "fiction".into();
+        app.apply_filter().unwrap();
+        assert_eq!(app.result.as_ref().unwrap().row, 1);
+        let policy = Policy {
+            approved_reads: ["books".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        app.open_action(None, &policy).unwrap();
+        assert!(matches!(&app.mode,Mode::Pending{args,..} if args["shelf"]=="fiction"));
+        app.buffer = "absent".into();
+        app.apply_filter().unwrap();
+        assert!(app.open_action(None, &policy).is_err());
+        app.buffer.clear();
+        app.apply_filter().unwrap();
+        assert!(app.open_action(None, &policy).is_ok());
     }
 }
