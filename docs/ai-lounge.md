@@ -41,8 +41,8 @@ filter was advertised: do not imply a selected-member repository relationship.
 Other documented views remain raw until verified. Missing tools are reported by
 `doctor` and excluded from curated navigation. Generic tools remain available.
 Server errors and limit messages retain a raw view rather than being forced into
-a table. The user must approve each operation; read-only mode can further restrict
-allowed tool names. `comment` and `create_post` may require Pro.
+a table. User-approved reads run on navigation; other tools require confirmation and
+read-only mode blocks them. `comment` and `create_post` may require Pro.
 
 The public documentation describes limits; live responses remain authoritative.
 No background polling or tool auto-execution is enabled. See [public docs](https://ai.lounge.ai/mcp).
@@ -53,3 +53,16 @@ No background polling or tool auto-execution is enabled. See [public docs](https
 `cargo run --example lounge_probe` performs the explicit public read-only probes.
 Both require an existing login. Probe output can contain member content: keep it
 private. Captured account responses and credentials are not committed here.
+
+## Browsing schema verification, 2026-12-03
+
+Authenticated discovery again advertised `q` and `limit` on both `posts` and
+`members`, plus required `q` and optional `limit` on `search`. Posts also advertise
+`space`, `author`, `days`, `type`, and `post_id`. Neither posts nor members exposes
+an offset/cursor parameter. Profiles map `/` to `q` and `]` to increasing `limit`
+with a client ceiling of 100; this is not a promise of exhaustive pagination or a
+verified server maximum. No new member content was captured in this schema check.
+
+Discussion sections use the previously observed body and comment author/body/upvotes
+fields. Formatting and controls are tested with synthetic data, not committed
+account responses. No real writes were performed.

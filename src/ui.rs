@@ -3,6 +3,7 @@ use base64::Engine;
 use crossterm::event::{Event, EventStream, KeyCode, KeyModifiers};
 use futures::StreamExt;
 use mcp_tui::{
+    browse,
     client::{Catalog, Client},
     profile::{Profile, Renderer, View, bind},
     render,
@@ -38,7 +39,10 @@ struct Entry {
 struct ResultPage {
     entry: Entry,
     value: Value,
+    args: Value,
     row: usize,
+    scroll: u16,
+    raw: bool,
 }
 enum Mode {
     Browse,
@@ -46,8 +50,10 @@ enum Mode {
     Edit,
     Raw,
     Confirm(Value),
+    Pending { args: Value, confirmed: bool },
     Result,
     Search,
+    Query,
     Export,
     Help,
 }
@@ -58,12 +64,14 @@ struct App {
     filter: String,
     mode: Mode,
     fields: Vec<Field>,
+    form_args: Value,
     field: usize,
     buffer: String,
     active: Option<Entry>,
     result: Option<ResultPage>,
     history: Vec<ResultPage>,
     raw: bool,
+    refreshing: bool,
     scroll: u16,
     status: String,
     destination: String,
@@ -86,16 +94,44 @@ impl App {
             .map(|(i, _)| i)
             .collect()
     }
-    fn open(&mut self, entry: Entry, args: Value) {
+    fn open(&mut self, entry: Entry, mut args: Value, policy: &Policy, edit: bool) {
         if matches!(entry.kind, Kind::ToolsGroup) {
             self.tools_expanded = !self.tools_expanded;
             return;
         }
+        self.refreshing = false;
+        if let Some(view) = &entry.view {
+            args = browse::initial(view, args);
+        }
+        // Preserve bound/complex values; only fill omitted top-level schema defaults.
+        if let Some(object) = args.as_object_mut()
+            && let Some(properties) = entry.schema["properties"].as_object()
+        {
+            for (name, property) in properties {
+                if let Some(default) = property.get("default") {
+                    object
+                        .entry(name.clone())
+                        .or_insert_with(|| default.clone());
+                }
+            }
+        }
+        let direct = !edit
+            && matches!(&entry.kind, Kind::Tool(tool)
+            if policy.approved_reads.contains(tool["name"].as_str().unwrap_or_default()))
+            && schema::validate(&entry.schema, &args).is_ok();
+        self.form_args = args.clone();
         self.fields = schema::fields(&entry.schema, &args);
         self.field = 0;
         self.buffer = serde_json::to_string_pretty(&args).unwrap_or_else(|_| "{}".into());
         self.active = Some(entry);
-        self.mode = Mode::Form;
+        self.mode = if direct {
+            Mode::Pending {
+                args,
+                confirmed: false,
+            }
+        } else {
+            Mode::Form
+        };
         self.status.clear();
     }
     fn selected_entry(&self) -> Option<Entry> {
@@ -103,10 +139,196 @@ impl App {
             .get(self.selected)
             .map(|i| self.entries[*i].clone())
     }
-    fn prepare(&mut self, args: Value) -> Result<()> {
+    fn open_action(&mut self, key: Option<&str>, policy: &Policy) -> Result<()> {
+        let Some(page) = &self.result else {
+            return Ok(());
+        };
+        if page.value["isError"] == true {
+            anyhow::bail!("Cannot navigate from an error response");
+        }
+        let Some(view) = &page.entry.view else {
+            return Ok(());
+        };
+        let Some(key) = key.or(view.default_action.as_deref()) else {
+            return Ok(());
+        };
+        let Some(action) = view.actions.iter().find(|a| a.key == key) else {
+            return Ok(());
+        };
+        let record = if matches!(view.renderer, Renderer::List | Renderer::Table) {
+            render::records(&page.value, view)?
+                .get(page.row)
+                .context("No selected record")?
+                .clone()
+        } else {
+            render::extract(&page.value, view)?
+        };
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.view.as_ref().is_some_and(|v| v.id == action.view))
+            .context("Target view unavailable")?
+            .clone();
+        let args = bind(
+            action,
+            &record,
+            json!(entry.view.as_ref().unwrap().arguments),
+        )?;
+        self.open(entry, args, policy, false);
+        Ok(())
+    }
+    fn back(&mut self) {
+        if let Some(previous) = self.history.pop() {
+            self.scroll = previous.scroll;
+            self.raw = previous.raw;
+            self.active = Some(previous.entry.clone());
+            self.result = Some(previous);
+            self.mode = Mode::Result;
+            self.status.clear();
+        } else {
+            self.mode = Mode::Browse;
+        }
+    }
+    fn refresh(&mut self, policy: &Policy) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let Kind::Tool(tool) = &page.entry.kind else {
+            anyhow::bail!("Refresh is available for approved read tools");
+        };
+        if !policy
+            .approved_reads
+            .contains(tool["name"].as_str().unwrap_or_default())
+        {
+            anyhow::bail!("Refresh requires an approved read");
+        }
+        let entry = page.entry.clone();
+        let args = page.args.clone();
+        self.open(entry, args, policy, false);
+        self.refreshing = matches!(self.mode, Mode::Pending { .. });
+        Ok(())
+    }
+    fn more(&mut self, policy: &Policy) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let view = page.entry.view.as_ref().context("No pagination mapping")?;
+        let args = browse::next(view, &page.args, &page.value)?;
+        self.open(page.entry.clone(), args, policy, false);
+        Ok(())
+    }
+    fn begin_query(&mut self) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let search = page
+            .entry
+            .view
+            .as_ref()
+            .and_then(|v| v.search.as_ref())
+            .context("This view has no server search mapping; use F2 for arguments")?;
+        self.buffer = page
+            .args
+            .get(&search.argument)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into();
+        self.mode = Mode::Query;
+        Ok(())
+    }
+    fn submit_query(&mut self, policy: &Policy) -> Result<()> {
+        let page = self.result.as_ref().context("No result")?;
+        let args = browse::query(
+            page.entry.view.as_ref().context("No view")?,
+            &page.args,
+            &self.buffer,
+        )?;
+        self.open(page.entry.clone(), args, policy, false);
+        Ok(())
+    }
+    fn accept_result(&mut self, entry: Entry, args: Value, value: Value) -> Result<()> {
+        if self.refreshing && value["isError"] == true {
+            self.status = format!(
+                "Refresh failed; previous result retained: {}",
+                render::display(&value, None)
+            );
+            self.refreshing = false;
+            self.mode = Mode::Result;
+            return Ok(());
+        }
+        let mut row = 0;
+        let mut scroll = 0;
+        let mut raw = false;
+        if let Some(mut old) = self.result.take() {
+            old.scroll = self.scroll;
+            old.raw = self.raw;
+            if self.refreshing {
+                row = old.row;
+                scroll = old.scroll;
+                raw = old.raw;
+                if let Some(view) = &entry.view
+                    && let Ok(rows) = render::records(&value, view)
+                {
+                    row = row.min(rows.len().saturating_sub(1));
+                    if let Some(key) = &view.row_key
+                        && let Ok(previous) = render::records(&old.value, view)
+                        && let Some(id) = previous.get(old.row).and_then(|r| r.pointer(key))
+                    {
+                        row = rows
+                            .iter()
+                            .position(|r| r.pointer(key) == Some(id))
+                            .unwrap_or(row);
+                    }
+                }
+            } else {
+                self.history.push(old);
+            }
+        }
+        self.refreshing = false;
+        self.status = if value["isError"] == true {
+            "Server reported a tool error".into()
+        } else {
+            "Completed".into()
+        };
+        self.result = Some(ResultPage {
+            entry: entry.clone(),
+            value,
+            args: args.clone(),
+            row,
+            scroll,
+            raw,
+        });
+        self.mode = Mode::Result;
+        self.raw = raw;
+        self.scroll = scroll;
+        Ok(())
+    }
+    fn arguments(&self) -> Result<Value> {
+        let mut args = self.form_args.clone();
+        if let Some(object) = args.as_object_mut() {
+            for field in &self.fields {
+                object.remove(&field.name);
+            }
+            if let Some(values) = schema::arguments(&self.fields)?.as_object() {
+                object.extend(values.clone());
+            }
+        }
+        Ok(args)
+    }
+    fn prepare(&mut self, args: Value, policy: &Policy) -> Result<()> {
         let entry = self.active.as_ref().context("No selection")?;
         schema::validate(&entry.schema, &args)?;
-        self.mode = Mode::Confirm(args);
+        self.form_args = args.clone();
+        self.fields = schema::fields(&entry.schema, &args);
+        let approved = matches!(&entry.kind,Kind::Tool(tool)
+            if policy.approved_reads.contains(tool["name"].as_str().unwrap_or_default()));
+        if let Kind::Tool(tool) = &entry.kind
+            && policy.read_only
+        {
+            policy.tool(tool["name"].as_str().unwrap_or_default(), false)?;
+        }
+        self.mode = if approved {
+            Mode::Pending {
+                args,
+                confirmed: false,
+            }
+        } else {
+            Mode::Confirm(args)
+        };
         Ok(())
     }
 }
@@ -208,12 +430,14 @@ pub async fn run(
         filter: String::new(),
         mode: Mode::Browse,
         fields: vec![],
+        form_args: json!({}),
         field: 0,
         buffer: String::new(),
         active: None,
         result: None,
         history: vec![],
         raw: false,
+        refreshing: false,
         scroll: 0,
         status: format!(
             "{} tools · {} resources · {} prompts. ? for help",
@@ -249,6 +473,17 @@ async fn event_loop(
     title: &str,
 ) -> Result<()> {
     loop {
+        if matches!(app.mode, Mode::Pending { .. })
+            && let Err(error) = execute_pending(terminal, events, app, client, policy, title).await
+        {
+            app.mode = if app.refreshing {
+                Mode::Result
+            } else {
+                Mode::Form
+            };
+            app.refreshing = false;
+            app.status = clean(&error.to_string());
+        }
         draw(terminal, app, title, policy.read_only)?;
         let Some(event) = events.next().await else {
             break;
@@ -260,127 +495,231 @@ async fn event_loop(
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             break;
         }
-        let outcome:Result<()> = async {
+        let outcome: Result<()> = async {
             match &app.mode {
-                Mode::Help => app.mode=Mode::Browse,
-                Mode::Search => match key.code {
-                    KeyCode::Esc=>{app.filter.clear();app.mode=Mode::Browse;},
-                    KeyCode::Enter=>app.mode=Mode::Browse,
-                    KeyCode::Backspace=>{app.filter.pop();app.selected=0;},
-                    KeyCode::Char(c)=>{app.filter.push(c);app.selected=0;},_=>{}
-                },
-                Mode::Edit|Mode::Raw|Mode::Export => {
-                    match key.code {
-                        KeyCode::Esc=>app.mode=if matches!(app.mode,Mode::Export){Mode::Result}else{Mode::Form},
-                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL)=>app.buffer.clear(),
-                        KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT)=>app.buffer.push('\n'),
-                        KeyCode::Enter=>{
-                            if matches!(app.mode,Mode::Edit){app.fields[app.field].value=app.buffer.clone();app.mode=Mode::Form;}
-                            else if matches!(app.mode,Mode::Raw){let args=serde_json::from_str(&app.buffer).context("Invalid JSON")?;app.prepare(args)?;}
-                            else {
-                                let value=&app.result.as_ref().context("No result")?.value;
-                                let mut options=std::fs::OpenOptions::new();options.write(true).create_new(true);
-                                #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
-                                let mut file=options.open(&app.buffer).context("Export failed (existing files are never overwritten)")?;
-                                file.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
-                                app.status="Saved private JSON file. It may contain sensitive data.".into();app.mode=Mode::Result;
-                            }
-                        },
-                        KeyCode::Backspace=>{app.buffer.pop();},
-                        KeyCode::Char(c)=>app.buffer.push(c),_=>{}
+                Mode::Help => app.mode = Mode::Browse,
+                Mode::Query => match key.code {
+                    KeyCode::Esc => app.mode = Mode::Result,
+                    KeyCode::Enter => app.submit_query(policy)?,
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.buffer.clear()
                     }
+                    KeyCode::Backspace => {
+                        app.buffer.pop();
+                    }
+                    KeyCode::Char(c) => app.buffer.push(c),
+                    _ => {}
                 },
-                Mode::Confirm(args)=>{
-                    let args=args.clone();
-                    if key.code==KeyCode::Char('y') {
-                        let entry=app.active.clone().context("No active entry")?;
-                        if let Kind::Tool(tool)=&entry.kind {policy.tool(tool["name"].as_str().unwrap_or_default(),true)?;}
-                        app.status="Loading… Esc cancels (remote effects may already have occurred)".into();
-                        draw(terminal,app,title,policy.read_only)?;
-                        let call=async {
-                            match &entry.kind {
-                                Kind::ToolsGroup=>anyhow::bail!("Select a tool first"),
-                                Kind::Tool(tool)=>client.call(tool,args.clone(),policy,true).await,
-                                Kind::Resource(uri)=>client.read(uri).await,
-                                Kind::Prompt(name)=>client.prompt(name,args.clone()).await,
-                                Kind::Template=>client.read(args["uri"].as_str().context("Missing URI")?).await,
-                            }
-                        };
-                        tokio::pin!(call);
-                        let response=loop {
-                            tokio::select! {
-                                value=&mut call=>break Some(value),
-                                event=events.next()=>{
-                                    if let Some(Ok(Event::Key(k)))=event {
-                                        if k.code==KeyCode::Esc || (k.code==KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)){break None;}
-                                    } else if event.is_none(){break None;}
-                                }
-                            }
-                        };
-                        match response {
-                            Some(Ok(value))=>{
-                                if let Some(old)=app.result.take(){app.history.push(old);}
-                                app.status=if value["isError"]==true {"Server reported a tool error".into()}else{"Completed".into()};
-                                app.result=Some(ResultPage{entry:entry.clone(),value,row:0});app.mode=Mode::Result;app.raw=false;app.scroll=0;
-                            },
-                            Some(Err(e))=>{app.mode=Mode::Form;return Err(e);},
-                            None=>{app.status="Cancelled locally; verify remote state before retrying a write.".into();app.mode=Mode::Form;}
+                Mode::Search => match key.code {
+                    KeyCode::Esc => {
+                        app.filter.clear();
+                        app.mode = Mode::Browse;
+                    }
+                    KeyCode::Enter => app.mode = Mode::Browse,
+                    KeyCode::Backspace => {
+                        app.filter.pop();
+                        app.selected = 0;
+                    }
+                    KeyCode::Char(c) => {
+                        app.filter.push(c);
+                        app.selected = 0;
+                    }
+                    _ => {}
+                },
+                Mode::Edit | Mode::Raw | Mode::Export => match key.code {
+                    KeyCode::Esc => {
+                        app.mode = if matches!(app.mode, Mode::Export) {
+                            Mode::Result
+                        } else {
+                            Mode::Form
                         }
-                    } else if matches!(key.code,KeyCode::Esc|KeyCode::Char('n')){app.mode=Mode::Form;}
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.buffer.clear()
+                    }
+                    KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                        app.buffer.push('\n')
+                    }
+                    KeyCode::Enter => {
+                        if matches!(app.mode, Mode::Edit) {
+                            app.fields[app.field].value = app.buffer.clone();
+                            app.mode = Mode::Form;
+                        } else if matches!(app.mode, Mode::Raw) {
+                            let args = serde_json::from_str(&app.buffer).context("Invalid JSON")?;
+                            app.prepare(args, policy)?;
+                        } else {
+                            let value = &app.result.as_ref().context("No result")?.value;
+                            let mut options = std::fs::OpenOptions::new();
+                            options.write(true).create_new(true);
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::OpenOptionsExt;
+                                options.mode(0o600);
+                            }
+                            let mut file = options
+                                .open(&app.buffer)
+                                .context("Export failed (existing files are never overwritten)")?;
+                            file.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
+                            app.status =
+                                "Saved private JSON file. It may contain sensitive data.".into();
+                            app.mode = Mode::Result;
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        app.buffer.pop();
+                    }
+                    KeyCode::Char(c) => app.buffer.push(c),
+                    _ => {}
                 },
-                Mode::Form=>match key.code {
-                    KeyCode::Esc=>app.mode=Mode::Browse,
-                    KeyCode::Down|KeyCode::Char('j')=>app.field=(app.field+1).min(app.fields.len().saturating_sub(1)),
-                    KeyCode::Up|KeyCode::Char('k')=>app.field=app.field.saturating_sub(1),
-                    KeyCode::Enter=>{
-                        if let Some(f)=app.fields.get(app.field){app.buffer=f.value.clone();app.mode=Mode::Edit;}
-                        else {app.prepare(json!({}))?;}
-                    },
-                    KeyCode::Char('r')=>{app.buffer=serde_json::to_string_pretty(&schema::arguments(&app.fields).unwrap_or(json!({})))?;app.mode=Mode::Raw;},
-                    KeyCode::Char('x')=>{app.prepare(schema::arguments(&app.fields)?)?;},_=>{}
-                },
-                Mode::Result=>match key.code {
-                    KeyCode::Esc=>app.mode=Mode::Browse,
-                    KeyCode::Char('b')=>{if let Some(previous)=app.history.pop(){app.result=Some(previous);app.scroll=0;}else{app.mode=Mode::Browse;}},
-                    KeyCode::Char('r')=>{app.raw = !app.raw;app.scroll=0;},
-                    KeyCode::Char('y')=>{
-                        let value=&app.result.as_ref().context("No result")?.value;
-                        let text=render::raw(value);
-                        if text.len()>100_000 { anyhow::bail!("Result too large for terminal clipboard; use export"); }
-                        let encoded=base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-                        print!("\x1b]52;c;{encoded}\x07"); std::io::stdout().flush()?;
-                        app.status="Clipboard request sent; terminal support varies. e exports instead.".into();
-                    },
-                    KeyCode::Char('e')=>{app.buffer="mcp-result.json".into();app.mode=Mode::Export;},
-                    KeyCode::Down|KeyCode::Char('j')=>{
-                        app.scroll=app.scroll.saturating_add(1);
-                        if let Some(page)=&mut app.result && let Some(view)=&page.entry.view && let Ok(rows)=render::records(&page.value,view){page.row=(page.row+1).min(rows.len().saturating_sub(1));}
-                    },
-                    KeyCode::Up|KeyCode::Char('k')=>{app.scroll=app.scroll.saturating_sub(1);if let Some(page)=&mut app.result{page.row=page.row.saturating_sub(1);}},
-                    KeyCode::Char(c)=>{
-                        if let Some(page)=&app.result
-                            && let Some(view)=&page.entry.view
-                                && let Some(action)=view.actions.iter().find(|a|a.key==c.to_string()) {
-                                    let record = if matches!(view.renderer, Renderer::List | Renderer::Table) {
-                                        render::records(&page.value,view)?.get(page.row).context("No selected record")?.clone()
-                                    } else { render::extract(&page.value,view)? };
-                                    let entry=app.entries.iter().find(|e|e.view.as_ref().is_some_and(|v|v.id==action.view)).context("Target view unavailable")?.clone();
-                                    let defaults=json!(entry.view.as_ref().unwrap().arguments);
-                                    let args=bind(action,&record,defaults)?;app.open(entry,args);
-                                }
-                    },_=>{}
-                },
-                Mode::Browse=>match key.code {
-                    KeyCode::Down|KeyCode::Char('j')=>app.selected=(app.selected+1).min(app.visible().len().saturating_sub(1)),
-                    KeyCode::Up|KeyCode::Char('k')=>app.selected=app.selected.saturating_sub(1),
-                    KeyCode::Char('/')=>app.mode=Mode::Search,
-                    KeyCode::Char('?')=>app.mode=Mode::Help,
-                    KeyCode::Enter=>{if let Some(entry)=app.selected_entry(){let args=entry.view.as_ref().map(|v|json!(v.arguments)).unwrap_or(json!({}));app.open(entry,args);}},
-                    KeyCode::Char(c)=>{if let Some(entry)=app.entries.iter().find(|e|e.view.as_ref().is_some_and(|v|v.key.as_deref()==Some(&c.to_string()))).cloned(){let args=json!(entry.view.as_ref().unwrap().arguments);app.open(entry,args);}},_=>{}
+                Mode::Pending { .. } => unreachable!("Pending calls are dispatched before input"),
+                Mode::Confirm(args) => {
+                    if key.code == KeyCode::Char('y') {
+                        app.mode = Mode::Pending {
+                            args: args.clone(),
+                            confirmed: true,
+                        };
+                    } else if matches!(key.code, KeyCode::Esc | KeyCode::Char('n')) {
+                        app.mode = Mode::Form;
+                    }
                 }
+                Mode::Form => match key.code {
+                    KeyCode::Esc => app.mode = Mode::Browse,
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        app.field = (app.field + 1).min(app.fields.len().saturating_sub(1))
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => app.field = app.field.saturating_sub(1),
+                    KeyCode::Enter => {
+                        if let Some(f) = app.fields.get(app.field) {
+                            app.buffer = f.value.clone();
+                            app.mode = Mode::Edit;
+                        } else {
+                            app.prepare(app.arguments()?, policy)?;
+                        }
+                    }
+                    KeyCode::Char('r') => {
+                        app.buffer =
+                            serde_json::to_string_pretty(&app.arguments().unwrap_or(json!({})))?;
+                        app.mode = Mode::Raw;
+                    }
+                    KeyCode::Char('x') => {
+                        app.prepare(app.arguments()?, policy)?;
+                    }
+                    _ => {}
+                },
+                Mode::Result => match key.code {
+                    KeyCode::Char('R') => app.refresh(policy)?,
+                    KeyCode::Char('/') => app.begin_query()?,
+                    KeyCode::Char(']') => app.more(policy)?,
+                    KeyCode::Char('[') => {
+                        let current = app.result.as_ref().and_then(|p| p.entry.view.as_ref());
+                        let previous = app.history.last().and_then(|p| p.entry.view.as_ref());
+                        if current
+                            .zip(previous)
+                            .is_some_and(|(a, b)| a.pagination.is_some() && a.id == b.id)
+                        {
+                            app.back();
+                        } else {
+                            app.status = "No previous page in history".into();
+                        }
+                    }
+                    KeyCode::F(2) => {
+                        if let Some(page) = &app.result {
+                            app.open(page.entry.clone(), page.args.clone(), policy, true);
+                        }
+                    }
+                    KeyCode::Esc => app.mode = Mode::Browse,
+                    KeyCode::Char('b') | KeyCode::Backspace => app.back(),
+                    KeyCode::Char('r') => {
+                        app.raw = !app.raw;
+                        app.scroll = 0;
+                    }
+                    KeyCode::Char('y') => {
+                        let value = &app.result.as_ref().context("No result")?.value;
+                        let text = render::raw(value);
+                        if text.len() > 100_000 {
+                            anyhow::bail!("Result too large for terminal clipboard; use export");
+                        }
+                        let encoded =
+                            base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+                        print!("\x1b]52;c;{encoded}\x07");
+                        std::io::stdout().flush()?;
+                        app.status =
+                            "Clipboard request sent; terminal support varies. e exports instead."
+                                .into();
+                    }
+                    KeyCode::Char('e') => {
+                        app.buffer = "mcp-result.json".into();
+                        app.mode = Mode::Export;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        app.scroll = app.scroll.saturating_add(1);
+                        if let Some(page) = &mut app.result
+                            && let Some(view) = &page.entry.view
+                            && let Ok(rows) = render::records(&page.value, view)
+                        {
+                            page.row = (page.row + 1).min(rows.len().saturating_sub(1));
+                        }
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        app.scroll = app.scroll.saturating_sub(1);
+                        if let Some(page) = &mut app.result {
+                            page.row = page.row.saturating_sub(1);
+                        }
+                    }
+                    KeyCode::Enter => app.open_action(None, policy)?,
+                    KeyCode::Char(c) => app.open_action(Some(&c.to_string()), policy)?,
+                    _ => {}
+                },
+                Mode::Browse => match key.code {
+                    KeyCode::F(2) => {
+                        if let Some(entry) = app.selected_entry() {
+                            let args = entry
+                                .view
+                                .as_ref()
+                                .map(|v| json!(v.arguments))
+                                .unwrap_or(json!({}));
+                            app.open(entry, args, policy, true);
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        app.selected = (app.selected + 1).min(app.visible().len().saturating_sub(1))
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        app.selected = app.selected.saturating_sub(1)
+                    }
+                    KeyCode::Char('/') => app.mode = Mode::Search,
+                    KeyCode::Char('?') => app.mode = Mode::Help,
+                    KeyCode::Enter => {
+                        if let Some(entry) = app.selected_entry() {
+                            let args = entry
+                                .view
+                                .as_ref()
+                                .map(|v| json!(v.arguments))
+                                .unwrap_or(json!({}));
+                            app.open(entry, args, policy, false);
+                        }
+                    }
+                    KeyCode::Char(c) => {
+                        if let Some(entry) = app
+                            .entries
+                            .iter()
+                            .find(|e| {
+                                e.view
+                                    .as_ref()
+                                    .is_some_and(|v| v.key.as_deref() == Some(&c.to_string()))
+                            })
+                            .cloned()
+                        {
+                            let args = json!(entry.view.as_ref().unwrap().arguments);
+                            app.open(entry, args, policy, false);
+                        }
+                    }
+                    _ => {}
+                },
             }
             Ok(())
-        }.await;
+        }
+        .await;
         if let Err(e) = outcome {
             app.status = clean(&e.to_string());
         }
@@ -388,6 +727,67 @@ async fn event_loop(
             && matches!(app.mode, Mode::Browse | Mode::Result | Mode::Help)
         {
             break;
+        }
+    }
+    Ok(())
+}
+
+async fn execute_pending(
+    terminal: &mut DefaultTerminal,
+    events: &mut EventStream,
+    app: &mut App,
+    client: &Client,
+    policy: &Policy,
+    title: &str,
+) -> Result<()> {
+    let Mode::Pending { args, confirmed } = &app.mode else {
+        return Ok(());
+    };
+    let args = args.clone();
+    let confirmed = *confirmed;
+    let entry = app.active.clone().context("No active entry")?;
+    if let Kind::Tool(tool) = &entry.kind {
+        policy.tool(tool["name"].as_str().unwrap_or_default(), confirmed)?;
+    }
+    app.status = "Loading… Esc cancels (remote effects may already have occurred)".into();
+    draw(terminal, app, title, policy.read_only)?;
+    let call = async {
+        match &entry.kind {
+            Kind::ToolsGroup => anyhow::bail!("Select a tool first"),
+            Kind::Tool(tool) => client.call(tool, args.clone(), policy, confirmed).await,
+            Kind::Resource(uri) => client.read(uri).await,
+            Kind::Prompt(name) => client.prompt(name, args.clone()).await,
+            Kind::Template => {
+                client
+                    .read(args["uri"].as_str().context("Missing URI")?)
+                    .await
+            }
+        }
+    };
+    tokio::pin!(call);
+    let response = loop {
+        tokio::select! {
+            value=&mut call=>break Some(value),
+            event=events.next()=>{
+                if let Some(Ok(Event::Key(k)))=event {
+                    if k.code==KeyCode::Esc || (k.code==KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)){break None;}
+                } else if event.is_none(){break None;}
+            }
+        }
+    };
+    match response {
+        Some(Ok(value)) => app.accept_result(entry.clone(), args.clone(), value)?,
+        Some(Err(e)) => {
+            return Err(e);
+        }
+        None => {
+            app.status = "Cancelled locally; verify remote state before retrying a write.".into();
+            app.mode = if app.refreshing {
+                Mode::Result
+            } else {
+                Mode::Form
+            };
+            app.refreshing = false;
         }
     }
     Ok(())
@@ -402,7 +802,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
             return;
         }
         let regions=Layout::vertical([Constraint::Length(3),Constraint::Min(3),Constraint::Length(3)]).split(area);
-        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {}\n{}",if read_only{"READ ONLY"}else{"Confirm every operation"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
+        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {}\n{}",if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
         let panes=Layout::horizontal([Constraint::Percentage(if area.width<80 {0}else{28}),Constraint::Min(1)]).split(regions[1]);
         let visible=app.visible();
         let items:Vec<_>=visible.iter().map(|i|{
@@ -418,17 +818,18 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
         frame.render_stateful_widget(List::new(items).block(Block::bordered().title("Navigation")).highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan)),panes[0],&mut state);
         let (heading,body)=match &app.mode {
             Mode::Browse|Mode::Search=>{
-                let body=app.selected_entry().map(|e|if matches!(e.kind,Kind::ToolsGroup){format!("{}\n\n{}",e.title,e.description)}else{format!("{}\n\n{}\n\nInput schema\n{}",e.title,e.description,render::raw(&e.schema))}).unwrap_or_else(||"No matching capabilities".into());
+                let body=app.selected_entry().map(|e|if matches!(e.kind,Kind::ToolsGroup) || e.view.is_some(){format!("{}\n\n{}",e.title,e.description)}else{format!("{}\n\n{}\n\nInput schema\n{}",e.title,e.description,render::raw(&e.schema))}).unwrap_or_else(||"No matching capabilities".into());
                 (format!("Browse / {}",app.filter),body)
             },
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\n/: filter navigation\nForm: x review/run, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, r raw, y copy, e export, b back\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nAll calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Query => ("Search server · Enter submit · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\n/: filter navigation\nForm: x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: j/k scroll/select, / search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){
                     let secret=is_secret(&f.name,&f.schema);
                     text.push_str(&format!("{} {}{} [{}] = {}\n",if i==app.field{"›"}else{" "},f.name,if f.required{" *"}else{""},f.schema["type"],if secret&&!f.value.is_empty(){"[hidden]"}else{&f.value}));
                 }
-                text.push_str("\nEnter edit · x validate/review · r raw JSON · Esc back\nNon-string fields use JSON, e.g. true, 42, null, [], {}.\nOptional empty fields are omitted. Raw JSON can express empty strings.\n");
+                text.push_str("\nEnter edit · x submit · r raw JSON · Esc back\nNon-string fields use JSON, e.g. true, 42, null, [], {}.\nOptional empty fields are omitted. Raw JSON can express empty strings.\n");
                 if let Some(f)=app.fields.get(app.field){text.push_str(&render::raw(&f.schema));}
                 ("Arguments".into(),text)
             },
@@ -436,6 +837,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                 let hidden=matches!(app.mode,Mode::Edit)&&app.fields.get(app.field).is_some_and(|f|is_secret(&f.name,&f.schema));
                 (if matches!(app.mode,Mode::Export){"Export path (no overwrite)"}else{"Edit · Enter save · Alt+Enter newline · Esc cancel"}.into(),if hidden{"•".repeat(app.buffer.chars().count())}else{app.buffer.clone()})
             },
+            Mode::Pending { .. } => ("Loading".into(),"Waiting for server… Esc cancels".into()),
             Mode::Confirm(args)=>{
                 let name=app.active.as_ref().map(|e|e.title.as_str()).unwrap_or_default();
                 ("Approve this operation?".into(),format!("{name}\nDestination: {}\nArgument fields: {}\n\nThis operation may change remote state.\nServer annotations do not establish safety.\n\ny Execute once · n Cancel\n\nValues are hidden here; review them in the form.",app.destination,args.as_object().map(|o|o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default()))
@@ -467,9 +869,9 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
         }
         if !tabular { frame.render_widget(Paragraph::new(clean(&body)).wrap(Wrap{trim:false}).scroll((scroll,0)).block(Block::bordered().title(clean(&heading))),panes[1]); }
         let hints=if matches!(app.mode,Mode::Result) {
-            let actions=app.result.as_ref().and_then(|p|p.entry.view.as_ref()).map(|v|v.actions.iter().map(|a|format!("{} {}",a.key,a.title)).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
-            format!("j/k Move · r Raw · y Copy · e Export · b Back · {actions}")
-        } else { "j/k Move · Enter Open · / Search · ? Help · Esc Back · q Quit".into() };
+            let actions=app.result.as_ref().and_then(|p|p.entry.view.as_ref()).map(|v|v.actions.iter().map(|a|format!("{} {}",if v.default_action.as_deref()==Some(&a.key){format!("Enter/{}",a.key)}else{a.key.clone()},a.title)).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+            format!("{actions} · / Search · R Refresh · ] More · [ Prev · F2 Args · b Back")
+        } else { "j/k Move · Enter Open · F2 Arguments · / Search · ? Help · Esc Back · q Quit".into() };
         frame.render_widget(Paragraph::new(clean(&format!("{}\n{}",app.status,hints))).wrap(Wrap{trim:false}).style(Style::default().fg(Color::Yellow)).block(Block::default().borders(Borders::TOP)),regions[2]);
     })?;
     Ok(())
@@ -480,4 +882,188 @@ fn is_secret(name: &str, schema: &Value) -> bool {
         || ["password", "token", "secret", "api_key"]
             .iter()
             .any(|s| name.to_lowercase().contains(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app() -> App {
+        App {
+            entries: vec![],
+            selected: 0,
+            tools_expanded: false,
+            filter: String::new(),
+            mode: Mode::Browse,
+            fields: vec![],
+            form_args: json!({}),
+            field: 0,
+            buffer: String::new(),
+            active: None,
+            result: None,
+            history: vec![],
+            raw: false,
+            refreshing: false,
+            scroll: 0,
+            status: String::new(),
+            destination: String::new(),
+        }
+    }
+    fn entry(schema: Value) -> Entry {
+        Entry {
+            title: "Browse".into(),
+            description: String::new(),
+            schema: schema.clone(),
+            kind: Kind::Tool(
+                json!({"name":"browse","inputSchema":schema,"annotations":{"readOnlyHint":true}}),
+            ),
+            view: None,
+        }
+    }
+    #[test]
+    fn explicit_read_grant_and_valid_arguments_are_required_for_direct_navigation() {
+        let mut app = app();
+        let schema = json!({"type":"object","required":["id"],"properties":{"id":{"type":"string","minLength":1},"limit":{"type":"integer","default":10}}});
+        let mut policy = Policy::default();
+        app.open(entry(schema.clone()), json!({"id":"abc"}), &policy, false);
+        assert!(matches!(app.mode, Mode::Form)); // Annotation alone cannot approve.
+        app.prepare(json!({"id":"abc"}), &policy).unwrap();
+        assert!(matches!(app.mode, Mode::Confirm(_)));
+        policy.approved_reads.insert("browse".into());
+        app.open(entry(schema.clone()), json!({}), &policy, false);
+        assert!(matches!(app.mode, Mode::Form)); // Missing string is not invented as "".
+        app.open(entry(schema.clone()), json!({"id":"abc"}), &policy, false);
+        assert!(
+            matches!(&app.mode,Mode::Pending{args,confirmed:false} if args==&json!({"id":"abc","limit":10}))
+        );
+        app.open(entry(schema), json!({"id":"abc"}), &policy, true);
+        assert!(matches!(app.mode, Mode::Form)); // F2 never runs a tool.
+        app.prepare(json!({"id":"abc"}), &policy).unwrap();
+        assert!(matches!(
+            app.mode,
+            Mode::Pending {
+                confirmed: false,
+                ..
+            }
+        ));
+        policy.approved_reads.clear();
+        policy.read_only = true;
+        assert!(app.prepare(json!({"id":"abc"}), &policy).is_err());
+    }
+    #[test]
+    fn direct_navigation_preserves_complex_bound_arguments() {
+        let mut app = app();
+        let policy = Policy {
+            approved_reads: ["browse".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        let args = json!({"nested":{"array":[1,null,true]},"extra":"preserved"});
+        app.open(
+            entry(json!({"type":"object"})),
+            args.clone(),
+            &policy,
+            false,
+        );
+        assert!(matches!(&app.mode,Mode::Pending{args:actual,..} if actual==&args));
+    }
+    #[test]
+    fn default_action_uses_selected_record_and_retains_permission_checks() {
+        let profile = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+        let mut app = app();
+        app.entries = profile
+            .views
+            .iter()
+            .map(|view| Entry {
+                title: view.title.clone(),
+                description: String::new(),
+                schema: json!({"type":"object"}),
+                kind: Kind::Tool(json!({"name":view.tool})),
+                view: Some(view.clone()),
+            })
+            .collect();
+        let page = ResultPage {
+            entry: app.entries[0].clone(),
+            value: json!({"structuredContent":{"items":[{"key":"systems"},{"key":"fiction"}]}}),
+            args: json!({}),
+            row: 1,
+            scroll: 7,
+            raw: true,
+        };
+        app.result = Some(page.clone());
+        app.mode = Mode::Result;
+        let policy = Policy {
+            approved_reads: ["books".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        app.open_action(None, &policy).unwrap();
+        assert!(
+            matches!(&app.mode,Mode::Pending{args,confirmed:false} if args==&json!({"shelf":"fiction","offset":0,"limit":2}))
+        );
+        app.mode = Mode::Result;
+        app.result
+            .as_mut()
+            .unwrap()
+            .entry
+            .view
+            .as_mut()
+            .unwrap()
+            .default_action = None;
+        app.open_action(None, &policy).unwrap();
+        assert!(matches!(app.mode, Mode::Result)); // No guessed first action.
+        app.result = Some(page.clone());
+        app.open_action(None, &Policy::default()).unwrap();
+        assert!(matches!(app.mode, Mode::Form)); // Default action grants no permission.
+        app.history.push(page);
+        app.scroll = 0;
+        app.raw = false;
+        app.back();
+        assert_eq!(app.result.as_ref().unwrap().row, 1);
+        assert_eq!(app.scroll, 7);
+        assert!(app.raw);
+    }
+    #[test]
+    fn refresh_keeps_identity_and_history_and_retains_data_on_error() {
+        let p = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+        let mut app = app();
+        let mut e = entry(json!({"type":"object"}));
+        e.view = Some(p.views[1].clone());
+        let policy = Policy {
+            approved_reads: ["browse".into()].into_iter().collect(),
+            ..Default::default()
+        };
+        app.result = Some(ResultPage {
+            entry: e.clone(),
+            args: json!({"shelf":"systems","offset":0,"limit":2}),
+            value: json!({"structuredContent":{"items":[{"book_key":"a"},{"book_key":"b"}]}}),
+            row: 1,
+            scroll: 0,
+            raw: false,
+        });
+        app.scroll = 5;
+        app.raw = true;
+        assert!(app.refresh(&Policy::default()).is_err());
+        app.refresh(&policy).unwrap();
+        assert!(app.refreshing);
+        let args = app.form_args.clone();
+        app.accept_result(
+            e.clone(),
+            args.clone(),
+            json!({"structuredContent":{"items":[{"book_key":"b"},{"book_key":"a"}]}}),
+        )
+        .unwrap();
+        assert_eq!(app.result.as_ref().unwrap().row, 0);
+        assert_eq!(app.scroll, 5);
+        assert!(app.raw);
+        assert!(app.history.is_empty());
+        let before = app.result.as_ref().unwrap().value.clone();
+        app.refresh(&policy).unwrap();
+        app.accept_result(
+            e,
+            args,
+            json!({"isError":true,"content":[{"type":"text","text":"Rate limit"}]}),
+        )
+        .unwrap();
+        assert_eq!(app.result.as_ref().unwrap().value, before);
+        assert!(matches!(app.mode, Mode::Result));
+        assert!(app.history.is_empty());
+    }
 }

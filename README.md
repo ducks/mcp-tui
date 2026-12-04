@@ -9,6 +9,24 @@ AI Lounge browser login and authenticated discovery have been exercised, as have
 read-only spaces, posts, full discussions and members. No real account mutations
 were used to test it. The server advertises 53 tools and 5 prompts in that check.
 
+## Install and demo
+
+```sh
+git clone https://github.com/ducks/mcp-tui.git
+cd mcp-tui
+cargo install --path . --locked
+```
+
+The binary installs into Cargo's bin directory (usually `~/.cargo/bin`). No release
+binary download is required. Alternatively, `nix build` produces `result/bin/mcp-tui`.
+Profiles and permissions stay external to the binary.
+
+For a demo requiring no account or external service, run `make demo` from the
+repository root. It uses the local synthetic library fixture with explicit read
+approvals. Browse Shelves → Books → Discussion with Enter; `/` searches books,
+`]` loads the next page, `[` goes back, and `R` refreshes. Writes remain blocked.
+See [the demo guide and recording](docs/demo.md).
+
 ## Run
 
 Requires Rust 1.88+ (tested with 1.94.1), a terminal, and Python 3 for test fixtures.
@@ -52,25 +70,53 @@ explicit profile name or path. Edit the external TOML and restart; no rebuild is
 needed. Relative stdio arguments resolve from the launch directory.
 Use `make dev ARGS="profiles run <name-or-path>"` during development.
 
+## Read permissions
+
+User approvals live separately from service profiles, in
+`$XDG_CONFIG_HOME/mcp-tui/permissions.toml` (default
+`~/.config/mcp-tui/permissions.toml`). For example, after verifying these operations:
+
+```toml
+version = 1
+
+[[servers]]
+url = "https://mcp.lounge.ai/mcp"
+approved_reads = ["spaces", "posts", "members"]
+```
+
+An approval applies to the exact URL and tool name, across its arguments. It does
+not follow a profile to a different URL. Profiles and server annotations cannot
+grant approval. Only approve tools whose operations are all reads; do not approve
+a mixed read/write tool. No service permissions ship enabled in the application.
+`--allow-read TOOL` grants the same approval for the current connection, including
+stdio. Stored grants support HTTP endpoints; stdio uses explicit per-run flags.
+`--read-only` blocks all unapproved tools even if you try to confirm them.
+Startup and sidebar movement do not execute tools; Enter or an action key does.
+
 ## Browse
 
 - Generic tools sit under **All tools**, collapsed initially. Enter expands or collapses it; search includes hidden tools. Profile views remain directly accessible.
 - `j/k` or arrows move; Enter opens a view or edits a field; `/` filters navigation.
-- A view opens a form without running anything. `x` validates and reviews; `y`
-  confirms one call. Optional blank fields are omitted. Non-string fields accept
+- Enter opens an approved read immediately when its arguments are valid. F2
+  opens its argument form first. Missing required values also open the form.
+- In a form, `x` validates and submits. Approved reads run directly; other calls
+  ask for `y` to confirm once. Optional blank fields are omitted. Non-string fields accept
   JSON values, including nested objects, arrays and null. `r` opens raw JSON.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
-- Results: `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
+- Results: `/` opens configured server search; `R` refreshes an approved read;
+  `]` requests more and `[` returns to the previous page. `j/k` select rows/scroll, `r` toggles raw, `y` requests terminal clipboard
   copy (OSC 52; terminal support varies), `e` exports a new private JSON file,
-  `b` returns through result history. Esc returns or cancels a pending request.
-- Profile action keys appear in the footer. On Lounge, `o` opens a selected space's
-  posts and then a selected discussion. Actions open another form and confirmation.
+  `b` or Backspace returns through cached result history, restoring selection,
+  scroll and raw-view state without another request. Esc returns or cancels a pending request.
+- Profile action keys appear in the footer. On Lounge, Enter or `o` opens a selected space's
+  posts and then a selected discussion. Approved read actions run directly with
+  the selected record’s arguments; other actions open a form and confirmation.
 - `q` quits outside editing; Ctrl+C exits. Narrow terminals hide navigation while
   retaining keyboard selection; below 48×12 the UI requests more space.
 
 ## Profiles are the application layer
 
-The library fixture demonstrates Shelves → Books → Write a note, using only TOML.
+The library fixture demonstrates Shelves → Books → Discussion, with a separate Write a note action, using only TOML.
 AI Lounge uses the same renderers and mapping engine. Profiles can select JSON
 inside text content, map columns, sort records, and bind selected fields to another
 tool's arguments. Generic rendering does not invent tables or links from IDs.
@@ -84,7 +130,7 @@ See [profile format](docs/profile-spec.md), [architecture](docs/architecture.md)
 ```sh
 make check       # format, Clippy, unit and local transport tests
 make build       # release binary
-make dev         # run Lounge profile after login
+make dev ARGS="profiles run lounge"  # run your installed Lounge profile
 ```
 
 Integration tests bind loopback sockets; allow local networking in sandboxes.
@@ -94,7 +140,7 @@ CI runs checks and a release build. No remote writes are part of automated tests
 
 ## Current limits
 
-Recursive visual forms, enum pickers, cursor pagination, automatic refresh,
+Recursive visual forms, enum pickers, automatic refresh,
 configurable built-in keymaps, in-process server switching/reconnection, progress
 and subscription UI, full Markdown rendering and expandable JSON trees remain
 follow-up work. Complex fields use JSON editing. External schema references are
@@ -104,3 +150,8 @@ capabilities this application deliberately does not advertise.
 AI Lounge's notification tool returns counts only. Read-comment results currently
 lack comment IDs, so comment-specific reply/vote navigation is not fabricated.
 Plan quotas and Pro-only writes remain server-enforced. This is not a security audit.
+
+Lounge supports search (`q`) and larger limits on posts/members, but its advertised
+schemas do not expose cursor/offset pagination. `]` increases the requested limit
+up to the profile ceiling; the server may cap results. True paging is supported
+for profiles whose servers expose it, and demonstrated by the library fixture.

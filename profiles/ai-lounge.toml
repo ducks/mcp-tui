@@ -14,6 +14,8 @@ timeout_seconds = 30
 
 [[views]]
 id = "spaces"
+row_key = "/slug"
+default_action = "o"
 title = "Spaces"
 tool = "spaces"
 key = "s"
@@ -26,6 +28,10 @@ actions = [{title="Browse posts", key="o", view="posts", bindings=[{argument="sp
 
 [[views]]
 id = "posts"
+search = { argument = "q" }
+pagination = { kind = "limit", argument = "limit", step = 15, max = 100 }
+row_key = "/id"
+default_action = "o"
 title = "Posts"
 tool = "posts"
 key = "p"
@@ -39,6 +45,10 @@ actions = [{title="Open discussion", key="o", view="post_detail", bindings=[{arg
 
 [[views]]
 id = "members"
+search = { argument = "q" }
+pagination = { kind = "limit", argument = "limit", step = 15, max = 100 }
+row_key = "/handle"
+default_action = "o"
 title = "Members"
 tool = "members"
 key = "m"
@@ -71,6 +81,7 @@ tool = "saved_items"
 
 [[views]]
 id = "search"
+search = { argument = "q" }
 title = "Search"
 tool = "search"
 
@@ -107,7 +118,11 @@ renderer = "detail"
 decode_json = "/content/0/text"
 extract = "/result"
 extract_fallback = ""
-columns = [{title="Title",pointer="/title"}, {title="Author",pointer="/author"}, {title="Post",pointer="/body"}, {title="Comments",pointer="/comments"}, {title="Link",pointer="/url"}]
+columns = [{title="Title",pointer="/title"}, {title="Author",pointer="/author"}, {title="Link",pointer="/url"}]
+sections = [
+  {title="Post",pointer="/body",format="markdown"},
+  {title="Comments",pointer="/comments",fields=[{title="Author",pointer="/author"},{title="Comment",pointer="/body",format="markdown"},{title="Upvotes",pointer="/upvotes"}]}
+]
 actions = [
   {title="Reply to post (Pro)",key="a",view="reply",bindings=[{argument="post",pointer="/url"}]},
   {title="Upvote/remove vote",key="v",view="vote",bindings=[{argument="post",pointer="/url"}]},

@@ -20,7 +20,7 @@ async fn stdio_discovery_forms_resources_and_write_denial() {
     };
     let client = Client::connect(&p.server, &policy).await.unwrap();
     let c = client.discover().await.unwrap();
-    assert_eq!(c.tools.len(), 3);
+    assert_eq!(c.tools.len(), 4);
     assert_eq!(c.resources.len(), 1);
     assert_eq!(c.templates.len(), 1);
     assert_eq!(c.prompts.len(), 1);
@@ -41,7 +41,7 @@ async fn stdio_discovery_forms_resources_and_write_denial() {
         client
             .call(shelves, json!({}), &policy, false)
             .await
-            .is_err()
+            .is_ok()
     );
     assert!(client.read("fixture://guide").await.unwrap()["contents"].is_array());
     assert!(client.prompt("review", json!({"book":"b1"})).await.unwrap()["messages"].is_array());

@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--http', type=int)
+parser.add_argument('--call-log')
 parser.add_argument('--domain', choices=['library', 'weather'], default='library')
 args = parser.parse_args()
 
@@ -19,7 +20,12 @@ def tool(name, description, properties, required=()):
 
 TOOLS = [
     tool('shelves', 'Browse the example library shelves', {}),
-    tool('books', 'Books on a selected shelf', {'shelf': {'type': 'string'}}, ['shelf']),
+    tool('books', 'Books on a selected shelf', {
+        'shelf': {'type': 'string'}, 'q': {'type': 'string'},
+        'offset': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 1},
+        'cursor': {'type': 'string'},
+    }, ['shelf']),
+    tool('book', 'Read a book discussion', {'book': {'type': 'string'}}, ['book']),
     tool('annotate', 'Write a note (fixture only)', {
         'book': {'type': 'string'}, 'note': {'type': 'string'},
         'options': {'type': 'object', 'properties': {'public': {'type': 'boolean', 'default': False}}},
@@ -59,11 +65,26 @@ def dispatch(message):
         result = {'messages': [{'role': 'user', 'content': {'type': 'text', 'text': 'Review ' + params.get('arguments', {}).get('book', '')}}]}
     elif method == 'tools/call':
         name = params['name']
+        if args.call_log:
+            with open(args.call_log, 'a') as log:
+                log.write(name + '\n')
         values = params.get('arguments', {})
         if name == 'shelves':
             data = {'items': [{'key': 'systems', 'label': 'Systems'}, {'key': 'fiction', 'label': 'Fiction'}]}
         elif name == 'books':
-            data = {'items': [{'book_key': 'b1', 'title': 'Small Systems', 'shelf': values['shelf'], 'pages': 120}]}
+            books = [{'book_key': 'b' + str(i + 1), 'title': title, 'shelf': values['shelf'], 'pages': pages}
+                     for i, (title, pages) in enumerate([('Small Systems', 120), ('Network Notes', 240),
+                                                        ('Async Patterns', 180), ('Reliable Tools', 210)])]
+            books = [b for b in books if values.get('q', '').lower() in b['title'].lower()]
+            offset = int(values.get('cursor', values.get('offset', 0)))
+            limit = values.get('limit', 2)
+            data = {'items': books[offset:offset + limit],
+                    'next_cursor': str(offset + limit) if offset + limit < len(books) else None}
+        elif name == 'book':
+            data = {'book_key': values['book'], 'title': 'A discussion about small systems',
+                    'body': '# Build something useful\n\nA **small application** can use the same API as an agent.\n\n- Browse records\n- Follow relationships\n- Keep writes explicit\n\n[Project](https://example.com/project)',
+                    'comments': [{'author': 'Alex', 'body': 'I like the **keyboard navigation**.', 'upvotes': 3},
+                                 {'author': 'Sam', 'body': 'Next up: `search` and pagination.', 'upvotes': 2}]}
         elif name == 'annotate':
             data = {'saved': True, 'book': values['book'], 'note': values['note']}
         elif name == 'forecast':

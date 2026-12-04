@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 use mcp_tui::{
     client::Client,
     profile::{Profile, Server},
-    security::{Policy, clean},
+    security::{Permissions, Policy, clean},
 };
 use std::{
     io::{self, IsTerminal, Write},
@@ -19,7 +19,7 @@ use std::{
 struct Cli {
     #[arg(long, global = true)]
     read_only: bool,
-    /// Explicitly classify a tool as read-only for this connection (repeatable).
+    /// Approve a tool for direct read calls on this connection (repeatable).
     #[arg(long, global = true)]
     allow_read: Vec<String>,
     /// Explicit approval to launch the locally configured executable.
@@ -103,7 +103,26 @@ fn list_profiles() -> Result<()> {
     Ok(())
 }
 fn approve_server(server: &Server, policy: &mut Policy) -> Result<()> {
+    let permissions = Permissions::load(&config_dir().join("permissions.toml"))?;
+    if server.transport == "http" {
+        policy
+            .approved_reads
+            .extend(permissions.reads_for(server.url.as_deref().context("Missing URL")?));
+    }
     println!("Destination: {}", clean(&server.destination()));
+    if !policy.approved_reads.is_empty() {
+        println!(
+            "Approved reads: {}",
+            clean(
+                &policy
+                    .approved_reads
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        );
+    }
     if server.transport == "stdio" && !policy.allow_stdio {
         if !io::stdin().is_terminal() {
             bail!("Use --allow-stdio to explicitly approve this executable");

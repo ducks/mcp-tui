@@ -17,20 +17,26 @@ stdio subprocess / Streamable HTTP
 - `auth`: SDK OAuth state machine, OS credential store, browser/loopback lifecycle.
 - `schema`: form fields and full JSON Schema validation with no remote retrieval.
 - `profile`: strict versioned TOML, explicit JSON Pointer mappings and actions.
+- `browse`: pure search/pagination argument transformations, without network access.
 - `security`: user-owned permission policy, transport validation, terminal text.
 - `render`: conservative content conversion, explicit profile extraction.
 - `ui`: event handling, forms, consent, results and navigation history.
 
-Startup discovers capabilities but never calls tools. A view opens an argument
-form. Submission validates, then asks for confirmation. Selected-record actions
-merge typed pointer values into the destination view's defaults and open its form;
-they never execute immediately. Unknown/missing tools stay available through the
+Startup discovers capabilities but never calls tools. User navigation to an
+approved read executes it when its default/bound arguments validate. F2 opens the
+form first, and missing or invalid arguments always require editing. Submission
+validates; unapproved tools require confirmation and are blocked in read-only mode.
+Selected-record actions merge typed pointers into view defaults and follow that
+same policy. Permissions come from a separate user-owned file keyed by exact HTTP
+URL, or explicit per-connection CLI flags; profiles cannot grant them. Unknown/missing tools stay available through the
 generic browser where possible; doctor reports unavailable profile tools.
 
 The event loop remains responsive while a request is pending: Esc drops the future
 and the SDK sends best-effort cancellation. A timeout has the same uncertainty for
 remote side effects. No mutation retry is automatic. Results are session-local;
-exports are explicit and do not overwrite existing paths. Exiting restores terminal
+result history restores selection/scroll/raw state without refetching. A profile
+can explicitly bind Enter to an action via `default_action`; absent that mapping,
+Enter never guesses a relation. Exports do not overwrite existing paths. Exiting restores terminal
 state and closes the client/child process.
 
 MCP prompts are retrieved as messages, not executed. Server sampling is unsupported

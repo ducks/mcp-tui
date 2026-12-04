@@ -107,7 +107,50 @@ pub enum Renderer {
 pub struct Column {
     pub title: String,
     pub pointer: String,
+    #[serde(default)]
+    pub format: FieldFormat,
 }
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldFormat {
+    #[default]
+    Text,
+    Markdown,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    pub title: String,
+    pub pointer: String,
+    #[serde(default)]
+    pub format: FieldFormat,
+    #[serde(default)]
+    pub fields: Vec<Column>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Search {
+    pub argument: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Pagination {
+    Offset {
+        argument: String,
+        limit_argument: String,
+        page_size: u64,
+    },
+    Cursor {
+        argument: String,
+        next_cursor: String,
+    },
+    Limit {
+        argument: String,
+        step: u64,
+        max: u64,
+    },
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
@@ -141,6 +184,12 @@ pub struct View {
     pub arguments: std::collections::BTreeMap<String, Value>,
     #[serde(default)]
     pub actions: Vec<Action>,
+    pub default_action: Option<String>,
+    pub search: Option<Search>,
+    pub pagination: Option<Pagination>,
+    #[serde(default)]
+    pub sections: Vec<Section>,
+    pub row_key: Option<String>,
     pub sort: Option<String>,
     pub key: Option<String>,
 }
@@ -184,6 +233,9 @@ impl Profile {
             if let Some(p) = &v.extract_fallback {
                 pointer(p)?;
             }
+            if let Some(key) = &v.row_key {
+                pointer(key)?;
+            }
             if let Some(s) = &v.sort {
                 pointer(s)?;
             }
@@ -191,6 +243,55 @@ impl Profile {
                 check_key(key)?;
                 if !keys.insert(key) {
                     bail!("Duplicate navigation key");
+                }
+            }
+            if let Some(search) = &v.search
+                && search.argument.is_empty()
+            {
+                bail!("Search needs an argument");
+            }
+            if let Some(pagination) = &v.pagination {
+                let argument = match pagination {
+                    Pagination::Offset {
+                        argument,
+                        limit_argument,
+                        page_size,
+                    } => {
+                        if limit_argument.is_empty()
+                            || limit_argument == argument
+                            || *page_size == 0
+                        {
+                            bail!("Invalid offset pagination");
+                        }
+                        argument
+                    }
+                    Pagination::Cursor {
+                        argument,
+                        next_cursor,
+                    } => {
+                        pointer(next_cursor)?;
+                        argument
+                    }
+                    Pagination::Limit {
+                        argument,
+                        step,
+                        max,
+                    } => {
+                        if *step == 0 || *max < *step {
+                            bail!("Invalid limit pagination");
+                        }
+                        argument
+                    }
+                };
+                if argument.is_empty() || v.search.as_ref().is_some_and(|s| &s.argument == argument)
+                {
+                    bail!("Invalid pagination argument");
+                }
+            }
+            for section in &v.sections {
+                pointer(&section.pointer)?;
+                for field in &section.fields {
+                    pointer(&field.pointer)?;
                 }
             }
             for c in &v.columns {
@@ -201,6 +302,11 @@ impl Profile {
             }
         }
         for v in &self.views {
+            if let Some(key) = &v.default_action
+                && !v.actions.iter().any(|a| &a.key == key)
+            {
+                bail!("Default action must reference an action key in the same view");
+            }
             let mut action_keys = BTreeSet::new();
             for a in &v.actions {
                 check_key(&a.key)?;
@@ -225,7 +331,7 @@ impl Profile {
     }
 }
 fn check_key(key: &str) -> Result<()> {
-    if key.chars().count() != 1 || "qjkrwe/?:\t\n ".contains(key) {
+    if key.chars().count() != 1 || "qjkrweybR[]/?:\t\n ".contains(key) {
         bail!("Shortcut conflicts with built-in navigation");
     }
     Ok(())

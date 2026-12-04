@@ -20,7 +20,7 @@ fn user_policy_cannot_be_granted_by_tool_annotations() {
     };
     assert!(p.tool("get_everything", true).is_err());
     p.approved_reads.insert("get_everything".into());
-    assert!(p.tool("get_everything", false).is_err());
+    assert!(p.tool("get_everything", false).is_ok());
     assert!(p.tool("get_everything", true).is_ok());
 }
 #[test]
@@ -117,4 +117,65 @@ fn lounge_mappings_support_verified_envelope_variants_without_private_fixtures()
     }
     let error = json!({"isError":true,"content":[{"type":"text","text":"Rate limit"}]});
     assert_eq!(render::display(&error, Some(view)), render::raw(&error));
+}
+
+#[test]
+fn persisted_read_grants_are_exactly_scoped_and_strict() {
+    use mcp_tui::security::Permissions;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions.toml");
+    assert!(
+        Permissions::load(&path)
+            .unwrap()
+            .reads_for("https://example.com/mcp")
+            .is_empty()
+    );
+    let valid = r#"version = 1
+[[servers]]
+url = "https://example.com/mcp"
+approved_reads = ["browse"]
+"#;
+    std::fs::write(&path, valid).unwrap();
+    let grants = Permissions::load(&path).unwrap();
+    assert!(
+        grants
+            .reads_for("https://example.com/mcp")
+            .contains("browse")
+    );
+    for url in [
+        "https://example.com/other",
+        "https://other.example/mcp",
+        "https://example.com/mcp/",
+        "https://example.com/mcp-evil",
+    ] {
+        assert!(grants.reads_for(url).is_empty());
+    }
+    for text in [
+        valid.replace("version = 1", "version = 2"),
+        format!("{valid}auto_approve = true\n"),
+        format!("{valid}[[servers]]\nurl = \"https://example.com/mcp\"\napproved_reads = []\n"),
+        valid.replace(
+            "https://example.com/mcp",
+            "https://user:secret@example.com/mcp",
+        ),
+        "broken toml".into(),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert!(Permissions::load(&path).is_err());
+    }
+    let p = Policy::default();
+    assert!(p.tool("browse", false).is_err());
+    assert!(p.tool("browse", true).is_ok());
+}
+
+#[test]
+fn default_actions_must_reference_valid_unreserved_action_keys() {
+    let mut p = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+    p.views[0].default_action = Some("missing".into());
+    assert!(p.validate().is_err());
+    for key in ["b", "y"] {
+        p.views[0].default_action = Some(key.into());
+        p.views[0].actions[0].key = key.into();
+        assert!(p.validate().is_err());
+    }
 }
