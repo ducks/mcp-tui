@@ -21,6 +21,7 @@ pub struct Field {
     pub schema: Value,
     pub required: bool,
     pub value: String,
+    pub present: bool,
 }
 pub fn fields(schema: &Value, defaults: &Value) -> Vec<Field> {
     schema["properties"]
@@ -47,25 +48,68 @@ pub fn fields(schema: &Value, defaults: &Value) -> Vec<Field> {
                             .as_array()
                             .is_some_and(|v| v.iter().any(|n| n == name)),
                         value,
+                        present: defaults.get(name).or_else(|| s.get("default")).is_some(),
                     }
                 })
                 .collect()
         })
         .unwrap_or_default()
 }
+impl Field {
+    pub fn current(&self) -> Result<Option<Value>> {
+        if !self.present {
+            return Ok(None);
+        }
+        if self.schema["type"] == "string" {
+            Ok(Some(Value::String(self.value.clone())))
+        } else {
+            Ok(Some(serde_json::from_str(&self.value).map_err(|_| {
+                anyhow::anyhow!("{} needs a JSON value", self.name)
+            })?))
+        }
+    }
+    pub fn set(&mut self, value: Value) {
+        self.value = if self.schema["type"] == "string" {
+            value.as_str().unwrap_or_default().into()
+        } else {
+            value.to_string()
+        };
+        self.present = true;
+    }
+    pub fn unset(&mut self) {
+        self.value.clear();
+        self.present = false;
+    }
+    pub fn choices(&self) -> Option<Vec<Value>> {
+        self.schema["enum"]
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .cloned()
+    }
+    pub fn toggle(&mut self) -> bool {
+        if self.schema["type"] != "boolean" {
+            return false;
+        }
+        let current = self
+            .current()
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.set(Value::Bool(!current));
+        true
+    }
+}
 pub fn arguments(fields: &[Field]) -> Result<Value> {
     let mut object = Map::new();
-    for f in fields {
-        if f.value.is_empty() && !f.required {
-            continue;
+    for field in fields {
+        match field.current()? {
+            Some(value) => {
+                object.insert(field.name.clone(), value);
+            }
+            None if field.required => bail!("{} is required", field.name),
+            None => {}
         }
-        let value = if f.schema["type"] == "string" {
-            Value::String(f.value.clone())
-        } else {
-            serde_json::from_str(&f.value)
-                .map_err(|_| anyhow::anyhow!("{} needs a JSON value", f.name))?
-        };
-        object.insert(f.name.clone(), value);
     }
     Ok(Value::Object(object))
 }
