@@ -119,3 +119,33 @@ fn form_controls_preserve_types_and_distinguish_unset_empty_and_null() {
         .unset();
     assert!(schema::arguments(&fields).unwrap().get("note").is_none());
 }
+
+#[test]
+fn profile_picker_validates_files_and_permissions_do_not_transfer() {
+    use mcp_tui::{config, profile::Server, security::Permissions};
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("a.toml"),
+        std::fs::read_to_string("profiles/mock-library.toml").unwrap(),
+    )
+    .unwrap();
+    std::fs::write(temp.path().join("b.toml"), "invalid config").unwrap();
+    let choices = config::choices(temp.path()).unwrap();
+    assert_eq!(choices.len(), 2);
+    assert!(choices[0].profile.is_ok());
+    assert!(choices[1].profile.is_err());
+    let mut profile = profile();
+    let path = temp.path().join("permissions");
+    std::fs::write(&path,"version=1\n[[servers]]\nurl=\"https://one.example/mcp\"\napproved_reads=[\"one\"]\n[[servers]]\nurl=\"https://two.example/mcp\"\napproved_reads=[\"two\"]\n").unwrap();
+    let grants = Permissions::load(&path).unwrap();
+    profile.server = Server::http("https://two.example/mcp".into());
+    let policy = config::switch_policy(&profile, true, &grants);
+    assert!(policy.read_only);
+    assert!(!policy.allow_stdio);
+    assert!(policy.approved_reads.contains("two"));
+    assert!(!policy.approved_reads.contains("one"));
+    let local = choices[0].profile.as_ref().unwrap();
+    let policy = config::switch_policy(local, true, &grants);
+    assert!(!policy.allow_stdio);
+    assert!(policy.approved_reads.is_empty());
+}

@@ -58,3 +58,13 @@ security audit. Do not turn on dependency-level debug logs for real credentials.
 F5 reconnect is explicit and reuses the already approved connection configuration.
 It may restart an approved stdio process, but never retries tool calls or grants
 new permissions. Failed/cancelled reconnection leaves the prior connection in place.
+
+F6 profile switching validates each external profile before connecting. The picker
+shows destinations; local executable launches require fresh approval. Read-only
+mode survives switching, but initial CLI read/stdio grants do not. HTTP reads use
+only the new exact destination's persistent permissions. Stdio tools switched to
+in read-only mode remain blocked because no read grants transfer. To approve
+stdio reads, launch that profile separately with explicit per-run flags.
+A successful switch clears cached results, history and form arguments. Failed or
+cancelled switches retain the old connection and data; switching never calls tools.
+OAuth profiles use existing credentials; run the explicit login command if needed.

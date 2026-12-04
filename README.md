@@ -108,6 +108,9 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
 - F5 reconnects and rediscovers capabilities without retrying calls. Cached
   results remain available; finish text editing before reconnecting.
+- F6 opens installed profiles; Enter connects and Esc cancels. A successful
+  switch clears previous results/history. Read-only mode stays enabled, but
+  per-connection CLI grants do not transfer. Local server launches require approval.
 - Ctrl+F filters loaded list/table rows locally, without a request. Enter applies;
   Ctrl+U clears. Filtering uses displayed fields and preserves correct action bindings.
 - Results: `/` opens configured server search; `R` refreshes an approved read;
@@ -148,7 +151,7 @@ CI runs checks and a release build. No remote writes are part of automated tests
 ## Current limits
 
 Recursive visual forms, automatic refresh,
-configurable built-in keymaps, in-process server switching, progress
+configurable built-in keymaps, progress
 and subscription UI, full Markdown rendering and expandable JSON trees remain
 follow-up work. Complex fields use JSON editing. External schema references are
 not fetched. MCP Apps HTML is never executed. Some operations may request client
