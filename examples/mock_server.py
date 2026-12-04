@@ -3,11 +3,16 @@
 import argparse
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--http', type=int)
 parser.add_argument('--call-log')
+parser.add_argument('--notification-log')
+parser.add_argument('--feedback-delay', type=float, default=1.5)
+parser.add_argument('--feedback', action='store_true')
+parser.add_argument('--disconnect-after-call', action='store_true')
 parser.add_argument('--startup-log')
 parser.add_argument('--domain', choices=['library', 'weather'], default='library')
 args = parser.parse_args()
@@ -45,6 +50,9 @@ TOOLS = [
 
 def dispatch(message):
     if 'id' not in message:
+        if args.notification_log:
+            with open(args.notification_log, 'a') as log:
+                log.write(message.get('method', '') + '\n')
         return None
     method = message.get('method')
     params = message.get('params', {})
@@ -136,6 +144,16 @@ if args.http is not None:
     server.serve_forever()
 else:
     for line in sys.stdin:
-        response = dispatch(json.loads(line))
+        message = json.loads(line)
+        if args.feedback and message.get('method') == 'tools/call':
+            token = message.get('params', {}).get('_meta', {}).get('progressToken')
+            if token is not None:
+                for current, text in [('unrelated', 'WRONG REQUEST'), (token, 'Fixture working\x1b[2J')]:
+                    print(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/progress',
+                                      'params': {'progressToken': current, 'progress': 1, 'total': 2, 'message': text}}), flush=True)
+            time.sleep(args.feedback_delay)
+        response = dispatch(message)
         if response:
             print(json.dumps(response), flush=True)
+            if args.disconnect_after_call and message.get('method') == 'tools/call':
+                break

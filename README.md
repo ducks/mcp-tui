@@ -106,6 +106,9 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
   booleans. Required fields are marked, including missing values. Empty strings
   and null are preserved as explicit values.
 - Enter saves an edit; Alt+Enter inserts a newline; Ctrl+U clears the editor. `?` shows help.
+- Pending requests show elapsed time and server-reported progress when supplied.
+  The header distinguishes waiting, request failure, and a closed connection;
+  cached results stay available after disconnection. Esc cancels locally.
 - F5 reconnects and rediscovers capabilities without retrying calls. Cached
   results remain available; finish text editing before reconnecting.
 - F6 opens installed profiles; Enter connects and Esc cancels. A successful
@@ -151,8 +154,7 @@ CI runs checks and a release build. No remote writes are part of automated tests
 ## Current limits
 
 Recursive visual forms, automatic refresh,
-configurable built-in keymaps, progress
-and subscription UI, full Markdown rendering and expandable JSON trees remain
+configurable built-in keymaps, subscription UI, full Markdown rendering and expandable JSON trees remain
 follow-up work. Complex fields use JSON editing. External schema references are
 not fetched. MCP Apps HTML is never executed. Some operations may request client
 capabilities this application deliberately does not advertise.

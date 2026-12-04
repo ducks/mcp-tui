@@ -1,9 +1,13 @@
 use crate::{profile::Server, security::Policy};
 use anyhow::{Context, Result, bail};
 use rmcp::{
-    ServiceExt,
-    model::{CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams},
-    service::{RoleClient, RunningService},
+    ClientHandler, ServiceExt,
+    model::{
+        CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientRequest,
+        GetPromptRequestParams, ProgressNotificationParam, ReadResourceRequestParams, RequestId,
+        ServerResult,
+    },
+    service::{NotificationContext, Peer, PeerRequestOptions, RoleClient, RunningService},
     transport::{
         StreamableHttpClientTransport, TokioChildProcess, auth::AuthClient,
         streamable_http_client::StreamableHttpClientTransportConfig,
@@ -12,10 +16,25 @@ use rmcp::{
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
 
+#[derive(Clone)]
+struct FeedbackHandler(tokio::sync::broadcast::Sender<ProgressNotificationParam>);
+impl ClientHandler for FeedbackHandler {
+    async fn on_progress(
+        &self,
+        mut params: ProgressNotificationParam,
+        _: NotificationContext<RoleClient>,
+    ) {
+        params.message = params
+            .message
+            .map(|m| crate::security::clean(&m.chars().take(512).collect::<String>()));
+        let _ = self.0.send(params);
+    }
+}
 pub struct Client {
-    service: RunningService<RoleClient, ()>,
+    service: RunningService<RoleClient, FeedbackHandler>,
     timeout: Duration,
     server: Server,
+    progress: tokio::sync::broadcast::Sender<ProgressNotificationParam>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
@@ -29,6 +48,8 @@ impl Client {
     pub async fn connect(server: &Server, policy: &Policy) -> Result<Self> {
         server.validate()?;
         let timeout = Duration::from_secs(server.timeout_seconds);
+        let (progress, _) = tokio::sync::broadcast::channel(32);
+        let handler = FeedbackHandler(progress.clone());
         let service = tokio::time::timeout(timeout, async {
             match server.transport.as_str() {
                 "stdio" => {
@@ -46,7 +67,7 @@ impl Client {
                     let (transport, _) = TokioChildProcess::builder(command)
                         .stderr(Stdio::null())
                         .spawn()?;
-                    Ok(().serve(transport).await?)
+                    Ok(handler.serve(transport).await?)
                 }
                 "http" => {
                     let url = server.url.as_deref().unwrap_or_default();
@@ -60,17 +81,16 @@ impl Client {
                         if !manager.initialize_from_store().await? {
                             bail!("Sign in first with: mcp-tui login <profile>");
                         }
-                        Ok(()
+                        Ok(handler
                             .serve(StreamableHttpClientTransport::with_client(
                                 AuthClient::new(http, manager),
                                 config,
                             ))
                             .await?)
                     } else {
-                        Ok(
-                            ().serve(StreamableHttpClientTransport::with_client(http, config))
-                                .await?,
-                        )
+                        Ok(handler
+                            .serve(StreamableHttpClientTransport::with_client(http, config))
+                            .await?)
                     }
                 }
                 _ => bail!("Unsupported transport"),
@@ -82,6 +102,7 @@ impl Client {
             service,
             timeout,
             server: server.clone(),
+            progress,
         })
     }
     /// Replace the connection only after a full handshake and discovery succeeds.
@@ -151,12 +172,26 @@ impl Client {
         .await
         .context("Discovery timed out")?
     }
+    pub fn is_closed(&self) -> bool {
+        self.service.is_closed() || self.service.is_transport_closed()
+    }
     pub async fn call(
         &self,
         tool: &Value,
         args: Value,
         policy: &Policy,
         confirmed: bool,
+    ) -> Result<Value> {
+        self.call_with_progress(tool, args, policy, confirmed, None)
+            .await
+    }
+    pub async fn call_with_progress(
+        &self,
+        tool: &Value,
+        args: Value,
+        policy: &Policy,
+        confirmed: bool,
+        feedback: Option<tokio::sync::watch::Sender<Option<ProgressNotificationParam>>>,
     ) -> Result<Value> {
         let name = tool["name"].as_str().context("Tool has no name")?;
         policy.tool(name, confirmed)?;
@@ -165,14 +200,45 @@ impl Client {
             .as_object()
             .context("Tool arguments must be an object")?
             .clone();
-        let result = tokio::time::timeout(
-            self.timeout,
-            self.service
-                .call_tool(CallToolRequestParams::new(name.to_owned()).with_arguments(arguments)),
-        )
-        .await
-        .context("Request timed out; remote effects may still have occurred")??;
-        Ok(serde_json::to_value(result)?)
+        let params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
+        if feedback.is_none() {
+            return Ok(serde_json::to_value(
+                tokio::time::timeout(self.timeout, self.service.call_tool(params))
+                    .await
+                    .context("Request timed out; remote effects may still have occurred")??,
+            )?);
+        }
+        let operation = async {
+            let mut updates = self.progress.subscribe();
+            let handle = self
+                .service
+                .send_request_with_option(
+                    ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+                    PeerRequestOptions::default(),
+                )
+                .await?;
+            let mut guard = CancelCall(Some((handle.peer.clone(), handle.id.clone())));
+            let token = handle.progress_token.clone();
+            let response = handle.await_response();
+            tokio::pin!(response);
+            let result = loop {
+                tokio::select! {
+                    result = &mut response => break result,
+                    update = updates.recv() => {
+                        if let Ok(update) = update && update.progress_token == token
+                            && let Some(sender) = &feedback { sender.send_replace(Some(update)); }
+                    }
+                }
+            };
+            guard.0 = None;
+            match result? {
+                ServerResult::CallToolResult(value) => Ok(serde_json::to_value(value)?),
+                _ => bail!("Server requested an unsupported tool continuation"),
+            }
+        };
+        tokio::time::timeout(self.timeout, operation)
+            .await
+            .context("Request timed out; remote effects may still have occurred")?
     }
     pub async fn read(&self, uri: &str) -> Result<Value> {
         let params = serde_json::from_value::<ReadResourceRequestParams>(json!({"uri":uri}))?;
@@ -194,5 +260,24 @@ impl Client {
     }
     pub async fn close(self) {
         let _ = tokio::time::timeout(self.timeout, self.service.cancel()).await;
+    }
+}
+
+// Dropping a timed-out/cancelled UI call must still notify the server best-effort.
+struct CancelCall(Option<(Peer<RoleClient>, RequestId)>);
+impl Drop for CancelCall {
+    fn drop(&mut self) {
+        if let Some((peer, id)) = self.0.take() {
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    peer.notify_cancelled(CancelledNotificationParam::new(
+                        Some(id),
+                        Some("Request cancelled locally".into()),
+                    )),
+                )
+                .await;
+            });
+        }
     }
 }

@@ -57,5 +57,23 @@ create multiple connections through the UI-independent client.
 
 F5 reconnects the current server only after successful handshake/discovery; cached
 results remain and no call is replayed. Stale tool metadata is refreshed before
-reopening cached results. Background refresh and subscription/progress UI remain
+reopening cached results. Background refresh and subscription UI remain
 follow-up work.
+
+## Connection and request feedback
+
+The client exposes transport closure and an optional per-call watch sender for
+progress. The rmcp request handle supplies the actual protocol progress token;
+only matching notifications reach that call's observer. A bounded broadcast queue
+holds up to 32 notifications and each observer retains only its latest update.
+Messages are truncated to 512 characters and terminal-sanitized before publication.
+The TUI redraws elapsed feedback at 250 ms intervals, including during reconnect
+and profile switching. It does not generate synthetic completion percentages.
+
+Idle closure detection observes the SDK connection state, without network probes.
+Ready means the local session is open, not that a remote HTTP service was recently
+health-checked. HTTP failures may appear only on the next explicit request.
+Request errors do not imply disconnection. Cached results survive closure.
+Tool progress calls use SDK request handles and best-effort cancellation on drop
+or timeout; they reject unsupported continuation responses. No calls are retried.
+Resources and prompts show elapsed time without server progress in this slice.

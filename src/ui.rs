@@ -95,6 +95,7 @@ struct App {
     scroll: u16,
     status: String,
     destination: String,
+    connection: String,
 }
 impl App {
     fn visible(&self) -> Vec<usize> {
@@ -425,6 +426,7 @@ impl App {
         self.scroll = 0;
         self.refreshing = false;
         self.mode = Mode::Browse;
+        self.connection = "Ready".into();
         self.status = "Connected to selected profile; no tools executed".into();
     }
     fn arguments(&self) -> Result<Value> {
@@ -582,6 +584,7 @@ pub async fn run(
             catalog.prompts.len()
         ),
         destination,
+        connection: "Ready".into(),
     };
     let mut terminal = ratatui::init();
     let guard = Restore;
@@ -620,11 +623,17 @@ async fn event_loop(
             let next_policy = next_policy.clone();
             app.status = "Connecting to selected profile… Esc cancels".into();
             draw(terminal, app, title, policy.read_only)?;
+            let started = std::time::Instant::now();
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
             let connect = client.switch(&next.server, &next_policy);
             tokio::pin!(connect);
             let response = loop {
                 tokio::select! {
                     result=&mut connect=>break Some(result),
+                    _=tick.tick()=>{
+                        app.status=format!("Connecting {:.1}s · Esc cancels · No calls retried",started.elapsed().as_secs_f32());
+                        draw(terminal,app,title,policy.read_only)?;
+                    }
                     event=events.next()=>{
                         if matches!(event,Some(Ok(Event::Key(k))) if k.code==KeyCode::Esc || (k.code==KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))) || event.is_none(){break None;}
                     }
@@ -669,12 +678,19 @@ async fn event_loop(
             };
             app.refreshing = false;
             app.status = format!(
-                "{} · F5 reconnect (no automatic retry)",
+                "Request failed: {} · F5 reconnect (no automatic retry)",
                 clean(&error.to_string())
             );
         }
+        if client.is_closed() {
+            app.connection = "Disconnected · F5 reconnect".into();
+        }
         draw(terminal, app, title, policy.read_only)?;
-        let Some(event) = events.next().await else {
+        let event = tokio::select! {
+            event = events.next() => event,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => continue,
+        };
+        let Some(event) = event else {
             break;
         };
         let Event::Key(key) = event? else { continue };
@@ -725,11 +741,17 @@ async fn event_loop(
             }
             app.status = "Reconnecting… Esc cancels. No calls will be retried.".into();
             draw(terminal, app, title, policy.read_only)?;
+            let started = std::time::Instant::now();
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
             let reconnect = client.reconnect(policy);
             tokio::pin!(reconnect);
             let response = loop {
                 tokio::select! {
                     value=&mut reconnect=>break Some(value),
+                    _=tick.tick()=>{
+                        app.status=format!("Reconnecting {:.1}s · Esc cancels · No calls retried",started.elapsed().as_secs_f32());
+                        draw(terminal,app,title,policy.read_only)?;
+                    }
                     event=events.next()=>{
                         if matches!(event,Some(Ok(Event::Key(k))) if k.code==KeyCode::Esc || (k.code==KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))) || event.is_none(){break None;}
                     }
@@ -745,6 +767,7 @@ async fn event_loop(
                     } else {
                         Mode::Browse
                     };
+                    app.connection = "Ready".into();
                     app.status = "Reconnected; capabilities refreshed. No calls retried.".into();
                 }
                 Some(Err(error)) => {
@@ -1107,12 +1130,27 @@ async fn execute_pending(
     if let Kind::Tool(tool) = &entry.kind {
         policy.tool(tool["name"].as_str().unwrap_or_default(), confirmed)?;
     }
+    app.connection = "Waiting".into();
+    let started = std::time::Instant::now();
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
+    let (feedback, mut progress) = tokio::sync::watch::channel(None);
+    let mut latest_progress = String::new();
     app.status = "Loading… Esc cancels (remote effects may already have occurred)".into();
     draw(terminal, app, title, policy.read_only)?;
     let call = async {
         match &entry.kind {
             Kind::ToolsGroup => anyhow::bail!("Select a tool first"),
-            Kind::Tool(tool) => client.call(tool, args.clone(), policy, confirmed).await,
+            Kind::Tool(tool) => {
+                client
+                    .call_with_progress(
+                        tool,
+                        args.clone(),
+                        policy,
+                        confirmed,
+                        Some(feedback.clone()),
+                    )
+                    .await
+            }
             Kind::Resource(uri) => client.read(uri).await,
             Kind::Prompt(name) => client.prompt(name, args.clone()).await,
             Kind::Template => {
@@ -1126,6 +1164,16 @@ async fn execute_pending(
     let response = loop {
         tokio::select! {
             value=&mut call=>break Some(value),
+            _=progress.changed()=>{
+                if let Some(update)=progress.borrow_and_update().clone() {
+                    latest_progress = format!("Server progress: {}{} {}", update.progress,
+                        update.total.map(|t|format!("/{t}")).unwrap_or_default(), update.message.unwrap_or_default());
+                }
+            }
+            _=tick.tick()=>{
+                app.status=format!("Waiting {:.1}s · {} · Esc cancels",started.elapsed().as_secs_f32(),latest_progress);
+                draw(terminal,app,title,policy.read_only)?;
+            }
             event=events.next()=>{
                 if let Some(Ok(Event::Key(k)))=event {
                     if k.code==KeyCode::Esc || (k.code==KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)){break None;}
@@ -1133,6 +1181,14 @@ async fn execute_pending(
             }
         }
     };
+    app.connection = if client.is_closed() {
+        "Disconnected · F5 reconnect"
+    } else if matches!(response, Some(Err(_))) {
+        "Request failed"
+    } else {
+        "Ready"
+    }
+    .into();
     match response {
         Some(Ok(value)) => app.accept_result(entry.clone(), args.clone(), value)?,
         Some(Err(e)) => {
@@ -1160,7 +1216,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
             return;
         }
         let regions=Layout::vertical([Constraint::Length(3),Constraint::Min(3),Constraint::Length(3)]).split(area);
-        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {} · F5 Reconnect · F6 Profiles\n{}",if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
+        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {} · {} · F5 Reconnect · F6 Profiles\n{}",app.connection,if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
         let panes=Layout::horizontal([Constraint::Percentage(if area.width<80 {0}else{28}),Constraint::Min(1)]).split(regions[1]);
         let visible=app.visible();
         let items:Vec<_>=visible.iter().map(|i|{
@@ -1204,7 +1260,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                 let hidden=matches!(app.mode,Mode::Edit)&&app.fields.get(app.field).is_some_and(|f|is_secret(&f.name,&f.schema));
                 (if matches!(app.mode,Mode::Export){"Export path (no overwrite)"}else{"Edit · Enter save · Alt+Enter newline · Esc cancel"}.into(),if hidden{"•".repeat(app.buffer.chars().count())}else{app.buffer.clone()})
             },
-            Mode::Pending { .. } => ("Loading".into(),"Waiting for server… Esc cancels".into()),
+            Mode::Pending { .. } => ("Loading".into(),format!("{}\n\n{}",app.active.as_ref().map(|e|e.title.as_str()).unwrap_or("Request"),app.status)),
             Mode::Confirm(args)=>{
                 let name=app.active.as_ref().map(|e|e.title.as_str()).unwrap_or_default();
                 ("Approve this operation?".into(),format!("{name}\nDestination: {}\nArgument fields: {}\n\nThis operation may change remote state.\nServer annotations do not establish safety.\n\ny Execute once · n Cancel\n\nValues are hidden here; review them in the form.",app.destination,args.as_object().map(|o|o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default()))
@@ -1275,6 +1331,7 @@ mod tests {
             scroll: 0,
             status: String::new(),
             destination: String::new(),
+            connection: "Ready".into(),
         }
     }
     fn entry(schema: Value) -> Entry {

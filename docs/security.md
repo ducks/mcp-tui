@@ -68,3 +68,9 @@ stdio reads, launch that profile separately with explicit per-run flags.
 A successful switch clears cached results, history and form arguments. Failed or
 cancelled switches retain the old connection and data; switching never calls tools.
 OAuth profiles use existing credentials; run the explicit login command if needed.
+
+Progress is untrusted display data, never an execution instruction or proof of
+success. It is matched to the SDK-generated request token, buffered with a fixed
+queue bound, truncated, and sanitized. It cannot extend the configured deadline.
+Dropping a progress call sends best-effort cancellation with a one-second send
+limit; cancellation does not establish rollback or prevent server-side effects.

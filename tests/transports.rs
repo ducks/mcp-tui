@@ -135,3 +135,104 @@ async fn reconnect_after_server_restart_refreshes_catalog_without_tool_retries()
     client.close().await;
     restarted.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn progress_is_correlated_sanitized_and_closure_observable() {
+    let mut p = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+    p.server
+        .args
+        .extend(["--feedback".into(), "--disconnect-after-call".into()]);
+    let policy = Policy {
+        allow_stdio: true,
+        approved_reads: ["shelves".into()].into_iter().collect(),
+        ..Default::default()
+    };
+    let client = Client::connect(&p.server, &policy).await.unwrap();
+    let catalog = client.discover().await.unwrap();
+    let tool = catalog
+        .tools
+        .iter()
+        .find(|t| t["name"] == "shelves")
+        .unwrap();
+    let (feedback, mut updates) = tokio::sync::watch::channel(None);
+    let call = client.call_with_progress(tool, json!({}), &policy, false, Some(feedback));
+    let observe = async {
+        updates.changed().await.unwrap();
+        let matched = updates.borrow().clone().unwrap();
+        assert!(
+            matched
+                .message
+                .as_ref()
+                .unwrap()
+                .starts_with("Fixture working")
+        );
+        assert_eq!(matched.progress, 1.0);
+        assert_eq!(matched.total, Some(2.0));
+        assert!(!matched.message.unwrap().contains('\x1b'));
+    };
+    let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(call, observe)
+    })
+    .await
+    .unwrap();
+    assert!(result.is_ok());
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !client.is_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    client.close().await;
+}
+
+#[tokio::test]
+async fn timed_out_progress_call_sends_cancellation_without_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let log = temp.path().join("notifications");
+    let calls = temp.path().join("calls");
+    let mut p = Profile::load(std::path::Path::new("profiles/mock-library.toml")).unwrap();
+    p.server.timeout_seconds = 3;
+    p.server.args.extend([
+        "--feedback".into(),
+        "--feedback-delay".into(),
+        "4".into(),
+        "--notification-log".into(),
+        log.display().to_string(),
+        "--call-log".into(),
+        calls.display().to_string(),
+    ]);
+    let policy = Policy {
+        allow_stdio: true,
+        approved_reads: ["shelves".into()].into_iter().collect(),
+        ..Default::default()
+    };
+    let client = Client::connect(&p.server, &policy).await.unwrap();
+    let catalog = client.discover().await.unwrap();
+    let tool = catalog
+        .tools
+        .iter()
+        .find(|t| t["name"] == "shelves")
+        .unwrap();
+    let (feedback, _) = tokio::sync::watch::channel(None);
+    let error = client
+        .call_with_progress(tool, json!({}), &policy, false, Some(feedback))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("timed out"));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("notifications/cancelled")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(calls).unwrap(), "shelves\n");
+    client.close().await;
+}

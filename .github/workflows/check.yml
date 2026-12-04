@@ -12,5 +12,6 @@ jobs:
       - run: cargo build --locked
       - run: python3 scripts/smoke-terminal.py
       - run: python3 scripts/smoke-switching.py
+      - run: python3 scripts/smoke-feedback.py
       - run: python3 scripts/record-demo.py /tmp/mcp-tui-demo.cast
       - run: cargo build --locked --release
