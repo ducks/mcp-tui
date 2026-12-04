@@ -27,7 +27,8 @@
   required-field markers and explicit unset are implemented.
 - Rich Markdown styling and interactive JSON trees. Local result filtering is implemented.
 - Additional service profiles with verified pagination contracts.
-- Progress and list-change notifications.
+- List-change notifications; request elapsed time, tool progress and local
+  connection-closure feedback are implemented.
 - Rate-limit-aware caching beyond the current explicit read refresh and history.
 - Config import for common `mcpServers` JSON as a reviewable operation, not implicit
   loading of someone else's executable or environment.
