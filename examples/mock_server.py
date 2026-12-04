@@ -100,6 +100,7 @@ def dispatch(message):
                                  {'author': 'Sam', 'body': 'Next up: `search` and pagination.', 'upvotes': 2}]}
         elif name == 'annotate':
             data = {'saved': True, 'book': values['book'], 'note': values['note']}
+            data.update({key: values[key] for key in ('options', 'tags') if key in values})
         elif name == 'forecast':
             data = {'city': values['city'], 'temperature': 14, 'units': values.get('units', 'celsius'), 'verbose': values.get('verbose', False)}
         else:

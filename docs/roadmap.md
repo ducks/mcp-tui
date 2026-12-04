@@ -23,7 +23,7 @@
 
 - Verify Lounge response layouts and deepen contextual navigation only where its
   tools expose the needed operations. Keep account/plan restrictions visible.
-- Recursive forms and richer multiline editing. Typed enum/boolean controls,
+- Richer multiline editing. Nested object/array forms, typed enum/boolean controls,
   required-field markers and explicit unset are implemented.
 - Rich Markdown styling and interactive JSON trees. Local result filtering is implemented.
 - Additional service profiles with verified pagination contracts.

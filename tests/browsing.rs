@@ -149,3 +149,20 @@ fn profile_picker_validates_files_and_permissions_do_not_transfer() {
     assert!(!policy.allow_stdio);
     assert!(policy.approved_reads.is_empty());
 }
+
+#[test]
+fn complex_containers_remain_raw_and_empty_arrays_are_explicit() {
+    use mcp_tui::schema::container_fields;
+    for schema in [
+        json!({"type":"object","properties":{},"$ref":"#/$defs/x"}),
+        json!({"type":"array","prefixItems":[{}],"items":{}}),
+        json!({"type":["array","null"],"items":{}}),
+    ] {
+        assert!(container_fields(&schema, None).is_none());
+    }
+    let (fields, value, item) =
+        container_fields(&json!({"type":"array","items":{"type":"boolean"}}), None).unwrap();
+    assert!(fields.is_empty());
+    assert_eq!(value, json!([]));
+    assert!(item.is_some());
+}
