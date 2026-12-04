@@ -76,6 +76,12 @@ enum Mode {
     Export,
     Help,
 }
+struct FormFrame {
+    fields: Vec<Field>,
+    args: Value,
+    selected: usize,
+    item_schema: Option<Value>,
+}
 struct App {
     entries: Vec<Entry>,
     selected: usize,
@@ -84,6 +90,8 @@ struct App {
     filter: String,
     mode: Mode,
     fields: Vec<Field>,
+    form_stack: Vec<FormFrame>,
+    item_schema: Option<Value>,
     form_args: Value,
     field: usize,
     buffer: String,
@@ -156,6 +164,8 @@ impl App {
             && matches!(&entry.kind, Kind::Tool(tool)
             if policy.approved_reads.contains(tool["name"].as_str().unwrap_or_default()))
             && schema::validate(&entry.schema, &args).is_ok();
+        self.form_stack.clear();
+        self.item_schema = None;
         self.form_args = args.clone();
         self.fields = schema::fields(&entry.schema, &args);
         self.field = 0;
@@ -416,6 +426,8 @@ impl App {
         self.tools_expanded = false;
         self.filter.clear();
         self.fields.clear();
+        self.form_stack.clear();
+        self.item_schema = None;
         self.form_args = json!({});
         self.field = 0;
         self.buffer.clear();
@@ -429,7 +441,65 @@ impl App {
         self.connection = "Ready".into();
         self.status = "Connected to selected profile; no tools executed".into();
     }
+    fn enter_container(&mut self) -> Result<bool> {
+        let Some(field) = self.fields.get(self.field) else {
+            return Ok(false);
+        };
+        if schema::container_fields(&field.schema, None).is_none() {
+            return Ok(false);
+        }
+        let Ok(value) = field.current() else {
+            return Ok(false);
+        };
+        let Some((fields, args, item_schema)) =
+            schema::container_fields(&field.schema, value.as_ref())
+        else {
+            return Ok(false);
+        };
+        anyhow::ensure!(
+            self.form_stack.len() < 32,
+            "Nesting limit reached; use raw JSON"
+        );
+        self.form_stack.push(FormFrame {
+            fields: std::mem::replace(&mut self.fields, fields),
+            args: std::mem::replace(&mut self.form_args, args),
+            selected: self.field,
+            item_schema: std::mem::replace(&mut self.item_schema, item_schema),
+        });
+        self.field = 0;
+        Ok(true)
+    }
+    fn leave_container(&mut self, value: Option<Value>) -> Result<()> {
+        if let Some(value) = &value {
+            anyhow::ensure!(
+                if self.item_schema.is_some() {
+                    value.is_array()
+                } else {
+                    value.is_object()
+                },
+                "Container has the wrong JSON type"
+            );
+        }
+        let frame = self.form_stack.pop().context("No parent form")?;
+        self.fields = frame.fields;
+        self.form_args = frame.args;
+        self.field = frame.selected;
+        self.item_schema = frame.item_schema;
+        if let Some(value) = value {
+            self.fields[self.field].set(value);
+        }
+        self.mode = Mode::Form;
+        Ok(())
+    }
     fn arguments(&self) -> Result<Value> {
+        if self.item_schema.is_some() {
+            return self
+                .fields
+                .iter()
+                .map(|f| f.current()?.context("Array item needs a value"))
+                .collect::<Result<Vec<_>>>()
+                .map(Value::Array);
+        }
         let mut args = self.form_args.clone();
         if let Some(object) = args.as_object_mut() {
             for field in &self.fields {
@@ -442,8 +512,13 @@ impl App {
         Ok(args)
     }
     fn prepare(&mut self, args: Value, policy: &Policy) -> Result<()> {
+        if !self.form_stack.is_empty() {
+            return self.leave_container(Some(args));
+        }
         let entry = self.active.as_ref().context("No selection")?;
         schema::validate(&entry.schema, &args)?;
+        self.form_stack.clear();
+        self.item_schema = None;
         self.form_args = args.clone();
         self.fields = schema::fields(&entry.schema, &args);
         let approved = matches!(&entry.kind,Kind::Tool(tool)
@@ -568,6 +643,8 @@ pub async fn run(
         filter: String::new(),
         mode: Mode::Browse,
         fields: vec![],
+        form_stack: vec![],
+        item_schema: None,
         form_args: json!({}),
         field: 0,
         buffer: String::new(),
@@ -701,15 +778,17 @@ async fn event_loop(
             break;
         }
         if key.code == KeyCode::F(6) {
-            if matches!(
-                app.mode,
-                Mode::Edit
-                    | Mode::Choose { .. }
-                    | Mode::Raw
-                    | Mode::Export
-                    | Mode::Query
-                    | Mode::Filter
-            ) {
+            if !app.form_stack.is_empty()
+                || matches!(
+                    app.mode,
+                    Mode::Edit
+                        | Mode::Choose { .. }
+                        | Mode::Raw
+                        | Mode::Export
+                        | Mode::Query
+                        | Mode::Filter
+                )
+            {
                 app.status = "Finish or cancel editing before switching profiles".into();
                 continue;
             }
@@ -727,15 +806,17 @@ async fn event_loop(
             continue;
         }
         if key.code == KeyCode::F(5) {
-            if matches!(
-                app.mode,
-                Mode::Edit
-                    | Mode::Choose { .. }
-                    | Mode::Raw
-                    | Mode::Export
-                    | Mode::Query
-                    | Mode::Filter
-            ) {
+            if !app.form_stack.is_empty()
+                || matches!(
+                    app.mode,
+                    Mode::Edit
+                        | Mode::Choose { .. }
+                        | Mode::Raw
+                        | Mode::Export
+                        | Mode::Query
+                        | Mode::Filter
+                )
+            {
                 app.status = "Finish or cancel editing before reconnecting".into();
                 continue;
             }
@@ -948,12 +1029,21 @@ async fn event_loop(
                     }
                 }
                 Mode::Form => match key.code {
-                    KeyCode::Esc => app.mode = Mode::Browse,
+                    KeyCode::Esc => {
+                        if app.form_stack.is_empty() {
+                            app.mode = Mode::Browse;
+                        } else {
+                            app.leave_container(None)?;
+                        }
+                    }
                     KeyCode::Down | KeyCode::Char('j') => {
                         app.field = (app.field + 1).min(app.fields.len().saturating_sub(1))
                     }
                     KeyCode::Up | KeyCode::Char('k') => app.field = app.field.saturating_sub(1),
                     KeyCode::Enter => {
+                        if app.enter_container()? {
+                            return Ok(());
+                        }
                         if let Some(field) = app.fields.get_mut(app.field) {
                             if let Some(options) = field.choices() {
                                 let current = field.current().ok().flatten();
@@ -974,6 +1064,22 @@ async fn event_loop(
                         if let Some(field) = app.fields.get_mut(app.field) {
                             field.toggle();
                         }
+                    }
+                    KeyCode::Char('a') if app.item_schema.is_some() => {
+                        app.fields.push(schema::array_field(
+                            app.fields.len(),
+                            app.item_schema.as_ref().unwrap(),
+                        ));
+                        app.field = app.fields.len() - 1;
+                    }
+                    KeyCode::Delete if app.item_schema.is_some() => {
+                        if app.field < app.fields.len() {
+                            app.fields.remove(app.field);
+                        }
+                        for (i, field) in app.fields.iter_mut().enumerate() {
+                            field.name = i.to_string();
+                        }
+                        app.field = app.field.min(app.fields.len().saturating_sub(1));
                     }
                     KeyCode::Delete => {
                         if let Some(field) = app.fields.get_mut(app.field) {
@@ -1243,16 +1349,19 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
             },
             Mode::Filter => ("Filter loaded rows · Enter apply · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
             Mode::Query => ("Search server · Enter submit · Ctrl+U clear · Esc cancel".into(),app.buffer.clone()),
-            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\nF6: switch configured profiles; permissions stay destination-scoped\n/: filter navigation\nForm: Enter edit/choose/toggle, Space boolean, Delete unset, x submit, r raw JSON\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: Ctrl+F filters loaded rows; j/k scroll/select, / server search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
+            Mode::Help=>("Help".into(),"j/k or arrows: navigate\nEnter: open tool/form field or toggle All tools\nF2: edit arguments before opening a view\nF5: reconnect and rediscover; no calls are retried\nF6: switch configured profiles; permissions stay destination-scoped\n/: filter navigation\nForm: Enter edit/choose/toggle, Space boolean, Delete unset, x submit, r raw JSON\nNested: x saves to parent, Esc discards; arrays: a adds, Delete removes\nEditor: Enter saves, Alt+Enter inserts newline\nConfirmation: y execute, n cancel\nResult: Ctrl+F filters loaded rows; j/k scroll/select, / server search, R refresh, ] more, [ previous page\nr raw, y copy, e export, b/Backspace back\nEnter: run the profile-defined default action\nProfile action keys appear below results\nEsc: back/cancel; Ctrl+C: quit\nq: quit outside editors\n\nUser-approved reads run directly on navigation. Other calls require confirmation. Tool annotations are advisory.\nProfiles cannot launch processes without approval or authorize calls.\nPrompts are retrieved as content, never sent to an LLM.".into()),
             Mode::Form=>{
                 let mut text=app.active.as_ref().map(|e|format!("{}\n{}\n\n",e.title,e.description)).unwrap_or_default();
                 for (i,f) in app.fields.iter().enumerate(){
                     let secret=is_secret(&f.name,&f.schema);
-                    text.push_str(&format!("{} {}{} [{}] = {}\n",if i==app.field{"›"}else{" "},f.name,if f.required && !f.present{" [required: missing]"}else if f.required{" [required]"}else{" [optional]"},f.schema["type"],if !f.present{"[unset]"}else if secret&&!f.value.is_empty(){"[hidden]"}else if f.value.is_empty(){"\"\""}else{&f.value}));
+                    text.push_str(&format!("{} {}{} [{}] = {}\n",if i==app.field{"›"}else{" "},f.name,if f.required && !f.present{" [required: missing]"}else if f.required{" [required]"}else{" [optional]"},f.schema["type"],if !f.present{"[unset]"}else if secret&&!f.value.is_empty(){"[hidden]"}else if matches!(f.schema["type"].as_str(),Some("object"|"array")){"[structured value · Enter to edit]"}else if f.value.is_empty(){"\"\""}else{&f.value}));
                 }
                 text.push_str("\nEnter edit/select/toggle · Space boolean · Delete unset · x submit · r raw JSON · Esc back\nNon-string fields use JSON, e.g. true, 42, null, [], {}.\nUnset optional fields are omitted. Empty strings and null remain explicit values.\n");
                 if let Some(f)=app.fields.get(app.field){text.push_str(&render::raw(&f.schema));}
-                ("Arguments".into(),text)
+                if app.item_schema.is_some() { text.push_str("\nArray: a adds an item · Delete removes selected item\n"); }
+                if !app.form_stack.is_empty() { text.push_str("\nNested form: x saves to parent · Esc discards changes\n"); }
+                let path=app.form_stack.iter().map(|f|f.fields[f.selected].name.as_str()).collect::<Vec<_>>().join(" / ");
+                (if path.is_empty(){"Arguments".into()}else{format!("Arguments / {path}")},text)
             },
             Mode::Choose {options,selected} => ("Choose value · j/k move · Enter select · Esc cancel".into(),
                 options.iter().enumerate().map(|(i,value)|format!("{} {}",if i==*selected{"›"}else{" "},render::cell(Some(value)))).collect::<Vec<_>>().join("\n")),
@@ -1320,6 +1429,8 @@ mod tests {
             filter: String::new(),
             mode: Mode::Browse,
             fields: vec![],
+            form_stack: vec![],
+            item_schema: None,
             form_args: json!({}),
             field: 0,
             buffer: String::new(),
@@ -1546,5 +1657,62 @@ mod tests {
         app.buffer.clear();
         app.apply_filter().unwrap();
         assert!(app.open_action(None, &policy).is_ok());
+    }
+    #[test]
+    fn nested_forms_preserve_unknown_values_and_cancel_without_creating_objects() {
+        let mut app = app();
+        let schema = json!({"type":"object","properties":{
+            "options":{"type":"object","properties":{"public":{"type":"boolean","default":false}}},
+            "tags":{"type":"array","items":{"type":"string"}}
+        }});
+        app.form_args = json!({"options":{"public":false,"unknown":42},"tags":["first","second"]});
+        app.fields = schema::fields(&schema, &app.form_args);
+        assert!(app.enter_container().unwrap());
+        app.fields[0].toggle();
+        app.prepare(app.arguments().unwrap(), &Policy::default())
+            .unwrap();
+        assert!(matches!(app.mode, Mode::Form));
+        assert_eq!(
+            app.arguments().unwrap()["options"],
+            json!({"public":true,"unknown":42})
+        );
+        app.field = 1;
+        assert!(app.enter_container().unwrap());
+        app.fields.remove(0);
+        app.fields
+            .push(schema::array_field(1, &json!({"type":"string"})));
+        assert!(app.arguments().is_err());
+        app.fields[1].set(json!("third"));
+        app.prepare(app.arguments().unwrap(), &Policy::default())
+            .unwrap();
+        assert_eq!(app.arguments().unwrap()["tags"], json!(["second", "third"]));
+        app.field = 0;
+        app.fields[0].unset();
+        assert!(app.enter_container().unwrap());
+        app.fields[0].toggle();
+        app.leave_container(None).unwrap();
+        assert!(app.arguments().unwrap().get("options").is_none());
+    }
+    #[test]
+    fn nested_arrays_and_raw_values_return_to_parent_without_execution() {
+        let mut app = app();
+        let schema = json!({"properties":{"rows":{"type":"array","items":{"type":"object","properties":{"enabled":{"type":"boolean"}}}}}});
+        app.form_args = json!({"rows":[{"enabled":false,"retained":7}]});
+        app.fields = schema::fields(&schema, &app.form_args);
+        assert!(app.enter_container().unwrap());
+        assert!(app.enter_container().unwrap());
+        app.fields[0].toggle();
+        app.prepare(app.arguments().unwrap(), &Policy::default())
+            .unwrap();
+        assert_eq!(app.form_stack.len(), 1);
+        assert!(app.prepare(json!({}), &Policy::default()).is_err());
+        app.prepare(app.arguments().unwrap(), &Policy::default())
+            .unwrap();
+        assert!(app.form_stack.is_empty());
+        assert!(matches!(app.mode, Mode::Form));
+        assert_eq!(
+            app.arguments().unwrap(),
+            json!({"rows":[{"enabled":true,"retained":7}]})
+        );
     }
 }

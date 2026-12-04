@@ -113,3 +113,60 @@ pub fn arguments(fields: &[Field]) -> Result<Value> {
     }
     Ok(Value::Object(object))
 }
+
+/// Only explicit, uncomplicated containers get a visual editor. Full-schema
+/// validation still runs before a call, and raw JSON remains available.
+pub fn container_fields(
+    schema: &Value,
+    value: Option<&Value>,
+) -> Option<(Vec<Field>, Value, Option<Value>)> {
+    if [
+        "$ref",
+        "oneOf",
+        "anyOf",
+        "allOf",
+        "enum",
+        "const",
+        "prefixItems",
+    ]
+    .iter()
+    .any(|key| schema.get(*key).is_some())
+    {
+        return None;
+    }
+    if schema["type"] == "object" && schema["properties"].is_object() {
+        let value = value.cloned().unwrap_or_else(|| Value::Object(Map::new()));
+        return value
+            .is_object()
+            .then(|| (fields(schema, &value), value, None));
+    }
+    if schema["type"] == "array" && schema["items"].is_object() {
+        let value = value.cloned().unwrap_or_else(|| Value::Array(vec![]));
+        let values = value.as_array()?;
+        let item = schema["items"].clone();
+        let fields = values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let mut field = array_field(i, &item);
+                field.set(value.clone());
+                field
+            })
+            .collect();
+        return Some((fields, value, Some(item)));
+    }
+    None
+}
+pub fn array_field(index: usize, schema: &Value) -> Field {
+    let mut field = Field {
+        name: index.to_string(),
+        schema: schema.clone(),
+        required: true,
+        value: String::new(),
+        present: false,
+    };
+    if let Some(default) = schema.get("default") {
+        field.set(default.clone());
+    }
+    field
+}

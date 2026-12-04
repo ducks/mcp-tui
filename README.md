@@ -102,6 +102,9 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
 - In a form, `x` validates and submits. Approved reads run directly; other calls
   ask for `y` to confirm once. Unset optional fields are omitted; Delete unsets a field. Non-string fields accept
   JSON values, including nested objects, arrays and null. `r` opens raw JSON.
+- Enter opens explicit nested objects and arrays. Inside a nested form, `x` saves
+  to the parent and Esc discards changes. In arrays, `a` adds an item and Delete
+  removes the selected item. `r` edits JSON at the current level.
 - In forms, Enter opens enum choices or toggles booleans; Space also toggles
   booleans. Required fields are marked, including missing values. Empty strings
   and null are preserved as explicit values.
@@ -153,9 +156,9 @@ CI runs checks and a release build. No remote writes are part of automated tests
 
 ## Current limits
 
-Recursive visual forms, automatic refresh,
+Automatic refresh,
 configurable built-in keymaps, subscription UI, full Markdown rendering and expandable JSON trees remain
-follow-up work. Complex fields use JSON editing. External schema references are
+follow-up work. Complex schemas use JSON editing; explicit object properties and homogeneous arrays support nested forms. External schema references are
 not fetched. MCP Apps HTML is never executed. Some operations may request client
 capabilities this application deliberately does not advertise.
 

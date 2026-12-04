@@ -77,3 +77,17 @@ Request errors do not imply disconnection. Cached results survive closure.
 Tool progress calls use SDK request handles and best-effort cancellation on drop
 or timeout; they reject unsupported continuation responses. No calls are retried.
 Resources and prompts show elapsed time without server progress in this slice.
+
+## Structured argument forms
+
+Explicit object properties and homogeneous array items open nested forms using
+parent frames. Frames retain unknown object members, selection and original values;
+Escape discards the child and saving writes only to its parent field. Missing
+optional objects remain missing unless saved. Array deletion removes an element,
+while an added unset element must receive a value before saving. Nested save does
+not call tools. Root submission validates the complete schema and applies policy.
+
+Unions, references, tuple arrays and schema compositions retain JSON editing.
+Raw editing within a child saves to that child, never directly to the server.
+Visual nesting is limited to 32 levels; raw JSON remains available beyond it.
+Container values are summarized in forms so nested values are not dumped inline.
