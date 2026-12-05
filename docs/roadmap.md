@@ -18,6 +18,7 @@
 - Typed enum/boolean form controls, required markers and explicit unset.
 - Local loaded-row filtering that preserves contextual action bindings.
 - User-configured themes, border styles and selection colors.
+- Explicit pane focus, independent pane renderers and configurable sidebar layout.
 - Synthetic offline demo and asciicast recording workflow.
 
 ## Next: make everyday browsing comfortable

@@ -58,17 +58,42 @@ impl Default for Theme {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavigationSide {
+    #[default]
+    Left,
+    Right,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PaneLayout {
+    pub navigation_width: u16,
+    pub navigation_side: NavigationSide,
+    pub navigation_visible: bool,
+}
+impl Default for PaneLayout {
+    fn default() -> Self {
+        Self {
+            navigation_width: 28,
+            navigation_side: NavigationSide::Left,
+            navigation_visible: true,
+        }
+    }
+}
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub version: u32,
     pub theme: Theme,
+    pub layout: PaneLayout,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             version: 1,
             theme: Theme::default(),
+            layout: PaneLayout::default(),
         }
     }
 }
@@ -92,6 +117,10 @@ impl Settings {
         ensure!(
             settings.version == 1,
             "Unsupported settings version; expected 1"
+        );
+        ensure!(
+            (15..=50).contains(&settings.layout.navigation_width),
+            "layout.navigation_width must be between 15 and 50 percent"
         );
         Ok(settings)
     }

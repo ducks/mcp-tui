@@ -39,6 +39,14 @@ impl From<&Theme> for Styles {
     }
 }
 impl Styles {
+    pub fn pane(&self, focused: bool) -> Block<'static> {
+        let block = self.block(Borders::ALL);
+        if focused {
+            block.border_style(self.accent)
+        } else {
+            block
+        }
+    }
     pub fn block(&self, borders: Borders) -> Block<'static> {
         Block::default()
             .borders(borders)

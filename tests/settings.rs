@@ -22,6 +22,9 @@ fn settings_reject_typos_bad_colors_versions_and_oversized_files() {
     let path = dir.path().join("config.toml");
     for source in [
         "version=2",
+        "[layout]\nnavigation_width=0",
+        "[layout]\nnavigation_width=51",
+        "[layout]\nnavigation_side='bottom'",
         "unknown=true",
         "[theme]\nacccent='#FFFFFF'",
         "[theme]\naccent='red'",
