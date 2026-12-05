@@ -1,0 +1,13 @@
+# Copy to ~/.config/mcp-tui/config.toml (or $XDG_CONFIG_HOME/mcp-tui/config.toml).
+# Restart mcp-tui after editing. Omitted fields keep the built-in dark defaults.
+version = 1
+
+[theme]
+background = "#10141C"
+foreground = "#E2E8F0"
+accent = "#93C5FD"
+border = "#64748B"
+status = "#FDE68A"
+selection_background = "#93C5FD"
+selection_foreground = "#10141C"
+border_style = "rounded" # plain, rounded, double, thick

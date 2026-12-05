@@ -14,7 +14,6 @@ use mcp_tui::{
 use ratatui::{
     DefaultTerminal,
     layout::{Constraint, Layout},
-    style::{Color, Style},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Row, Table, TableState, Wrap},
 };
 use serde_json::{Value, json};
@@ -83,6 +82,7 @@ struct FormFrame {
     item_schema: Option<Value>,
 }
 struct App {
+    styles: crate::theme::Styles,
     entries: Vec<Entry>,
     selected: usize,
     tools_expanded: bool,
@@ -623,6 +623,7 @@ pub async fn run(
     mut profile: Option<Profile>,
     mut policy: Policy,
     destination: String,
+    theme: mcp_tui::settings::Theme,
 ) -> Result<()> {
     if !std::io::stdin().is_terminal() {
         anyhow::bail!(
@@ -636,6 +637,7 @@ pub async fn run(
         .unwrap_or("Generic MCP")
         .to_owned();
     let mut app = App {
+        styles: (&theme).into(),
         entries,
         selected: 0,
         tools_expanded: false,
@@ -1313,16 +1315,24 @@ async fn execute_pending(
     Ok(())
 }
 
-fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool) -> Result<()> {
+fn draw<B: ratatui::backend::Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+    app: &App,
+    title: &str,
+    read_only: bool,
+) -> Result<()>
+where
+    B::Error: Send + Sync + 'static,
+{
     terminal.draw(|frame| {
         let area=frame.area();
-        frame.render_widget(Block::default().style(Style::default().fg(Color::Gray).bg(Color::Rgb(15,18,24))),area);
+        frame.render_widget(Block::default().style(app.styles.base),area);
         if area.width < 48 || area.height < 12 {
             frame.render_widget(Paragraph::new("mcp-tui: enlarge terminal to at least 48 × 12. Ctrl+C exits."),area);
             return;
         }
         let regions=Layout::vertical([Constraint::Length(3),Constraint::Min(3),Constraint::Length(3)]).split(area);
-        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {} · {} · F5 Reconnect · F6 Profiles\n{}",app.connection,if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(Style::default().fg(Color::Cyan)).block(Block::default().borders(Borders::BOTTOM)),regions[0]);
+        frame.render_widget(Paragraph::new(clean(&format!("mcp-tui · {title} · {} · {} · F5 Reconnect · F6 Profiles\n{}",app.connection,if read_only{"READ ONLY"}else{"Approved reads run directly"},app.destination))).style(app.styles.accent).block(app.styles.block(Borders::BOTTOM)),regions[0]);
         let panes=Layout::horizontal([Constraint::Percentage(if area.width<80 {0}else{28}),Constraint::Min(1)]).split(regions[1]);
         let visible=app.visible();
         let items:Vec<_>=visible.iter().map(|i|{
@@ -1335,7 +1345,7 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
             ListItem::new(clean(&label))
         }).collect();
         let mut state=ListState::default().with_selected(Some(app.selected));
-        frame.render_stateful_widget(List::new(items).block(Block::bordered().title("Navigation")).highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan)),panes[0],&mut state);
+        frame.render_stateful_widget(List::new(items).block(app.styles.block(Borders::ALL).title("Navigation")).highlight_style(app.styles.selection),panes[0],&mut state);
         let (heading,body)=match &app.mode {
             Mode::Servers{choices,selected}=>("Profiles · j/k move · Enter connect · Esc cancel".into(),
                 if choices.is_empty(){format!("No profiles found in {}",config::directory().join("profiles").display())}else{
@@ -1395,17 +1405,17 @@ fn draw(terminal: &mut DefaultTerminal, app: &App, title: &str, read_only: bool)
                 let widths=vec![Constraint::Ratio(1,view.columns.len().max(1) as u32);view.columns.len().max(1)];
                 let visible=render::record_indices(&page.value,view,&page.filter).unwrap_or_default();
                 let rows=visible.iter().map(|i|&records[*i]).map(|record| Row::new(if view.columns.is_empty(){vec![render::cell(Some(record))]}else{view.columns.iter().map(|c|render::cell(record.pointer(&c.pointer))).collect()}));
-                let header=Row::new(view.columns.iter().map(|c|clean(&c.title))).style(Style::default().fg(Color::Cyan));
+                let header=Row::new(view.columns.iter().map(|c|clean(&c.title))).style(app.styles.accent);
                 let mut selection=TableState::default().with_selected(visible.iter().position(|i|*i==page.row));
-                frame.render_stateful_widget(Table::new(rows,widths).header(header).row_highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan)).highlight_symbol("› ").block(Block::bordered().title(clean(&heading))),panes[1],&mut selection);
+                frame.render_stateful_widget(Table::new(rows,widths).header(header).row_highlight_style(app.styles.selection).highlight_symbol("› ").block(app.styles.block(Borders::ALL).title(clean(&heading))),panes[1],&mut selection);
                 tabular=true;
         }
-        if !tabular { frame.render_widget(Paragraph::new(clean(&body)).wrap(Wrap{trim:false}).scroll((scroll,0)).block(Block::bordered().title(clean(&heading))),panes[1]); }
+        if !tabular { frame.render_widget(Paragraph::new(clean(&body)).wrap(Wrap{trim:false}).scroll((scroll,0)).block(app.styles.block(Borders::ALL).title(clean(&heading))),panes[1]); }
         let hints=if matches!(app.mode,Mode::Result) {
             let actions=app.result.as_ref().and_then(|p|p.entry.view.as_ref()).map(|v|v.actions.iter().map(|a|format!("{} {}",if v.default_action.as_deref()==Some(&a.key){format!("Enter/{}",a.key)}else{a.key.clone()},a.title)).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
             format!("{actions} · Ctrl+F Filter · / Search · R Refresh · ] More · [ Prev · F2 Args · b Back")
         } else { "j/k Move · Enter Open · F2 Arguments · / Search · ? Help · Esc Back · q Quit".into() };
-        frame.render_widget(Paragraph::new(clean(&format!("{}\n{}",app.status,hints))).wrap(Wrap{trim:false}).style(Style::default().fg(Color::Yellow)).block(Block::default().borders(Borders::TOP)),regions[2]);
+        frame.render_widget(Paragraph::new(clean(&format!("{}\n{}",app.status,hints))).wrap(Wrap{trim:false}).style(app.styles.status).block(app.styles.block(Borders::TOP)),regions[2]);
     })?;
     Ok(())
 }
@@ -1422,6 +1432,7 @@ mod tests {
     use super::*;
     fn app() -> App {
         App {
+            styles: (&mcp_tui::settings::Theme::default()).into(),
             entries: vec![],
             selected: 0,
             tools_expanded: false,
@@ -1714,5 +1725,27 @@ mod tests {
             app.arguments().unwrap(),
             json!({"rows":[{"enabled":true,"retained":7}]})
         );
+    }
+    #[test]
+    fn configured_theme_reaches_panes_selection_header_and_status() {
+        use mcp_tui::settings::{Rgb, Settings};
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+        let settings: Settings = toml::from_str(include_str!("../examples/config.toml")).unwrap();
+        let mut app = app();
+        app.styles = (&settings.theme).into();
+        let mut item = entry(json!({}));
+        item.kind = Kind::Resource("fixture://guide".into());
+        app.entries.push(item);
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        draw(&mut terminal, &app, "Theme fixture", true).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rgb = |Rgb(r, g, b)| Color::Rgb(r, g, b);
+        assert_eq!(buffer[(0, 0)].fg, rgb(settings.theme.accent));
+        assert_eq!(buffer[(0, 0)].bg, rgb(settings.theme.background));
+        assert_eq!(buffer[(0, 3)].symbol(), "╭");
+        assert_eq!(buffer[(0, 3)].fg, rgb(settings.theme.border));
+        assert_eq!(buffer[(1, 4)].fg, rgb(settings.theme.selection_foreground));
+        assert_eq!(buffer[(1, 4)].bg, rgb(settings.theme.selection_background));
+        assert_eq!(buffer[(0, 31)].fg, rgb(settings.theme.status));
     }
 }

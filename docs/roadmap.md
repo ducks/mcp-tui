@@ -17,6 +17,7 @@
 - Explicit reconnect without call retries and in-app external profile switching.
 - Typed enum/boolean form controls, required markers and explicit unset.
 - Local loaded-row filtering that preserves contextual action bindings.
+- User-configured themes, border styles and selection colors.
 - Synthetic offline demo and asciicast recording workflow.
 
 ## Next: make everyday browsing comfortable

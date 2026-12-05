@@ -130,6 +130,31 @@ Startup and sidebar movement do not execute tools; Enter or an action key does.
 - `q` quits outside editing; Ctrl+C exits. Narrow terminals hide navigation while
   retaining keyboard selection; below 48×12 the UI requests more space.
 
+## Themes
+
+Appearance is user configuration, shared across servers and profiles. Create
+`~/.config/mcp-tui/config.toml` (or `$XDG_CONFIG_HOME/mcp-tui/config.toml`).
+See `examples/config.toml` for a complete dark theme with rounded borders.
+
+```toml
+version = 1
+[theme]
+background = "#10141C"
+foreground = "#E2E8F0"
+accent = "#93C5FD"
+border = "#64748B"
+status = "#FDE68A"
+selection_background = "#93C5FD"
+selection_foreground = "#10141C"
+border_style = "rounded"
+```
+
+Colors use `#RRGGBB`; borders support `plain`, `rounded`, `double`, and `thick`.
+Omitted settings retain the default dark palette. Restart after editing; no rebuild
+is needed. Unknown settings and malformed values produce an error before connecting.
+Your terminal determines true-color fidelity; `NO_COLOR` disables color output. Choose contrasting foreground/background
+pairs, including selection colors. Layout and keybinding configuration remain future work.
+
 ## Profiles are the application layer
 
 The library fixture demonstrates Shelves → Books → Discussion, with a separate Write a note action, using only TOML.
