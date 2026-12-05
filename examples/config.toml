@@ -11,3 +11,8 @@ status = "#FDE68A"
 selection_background = "#93C5FD"
 selection_foreground = "#10141C"
 border_style = "rounded" # plain, rounded, double, thick
+
+[layout]
+navigation_width = 28 # percentage, 15–50
+navigation_side = "left" # left or right
+navigation_visible = true

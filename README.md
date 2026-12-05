@@ -153,7 +153,30 @@ Colors use `#RRGGBB`; borders support `plain`, `rounded`, `double`, and `thick`.
 Omitted settings retain the default dark palette. Restart after editing; no rebuild
 is needed. Unknown settings and malformed values produce an error before connecting.
 Your terminal determines true-color fidelity; `NO_COLOR` disables color output. Choose contrasting foreground/background
-pairs, including selection colors. Layout and keybinding configuration remain future work.
+pairs, including selection colors. Pane layout is configurable as described below; custom keybindings remain future work.
+
+## Panes and layout
+
+Tab or Shift+Tab switches between navigation and content while browsing. The
+focused pane uses the theme accent on its border. Moving focus or changing the
+sidebar selection preserves the displayed result and does not call a tool.
+Enter opens the selected navigation item or follows the content view's action.
+Forms, editors, confirmations and pending requests keep keyboard input in content.
+
+F4 hides/shows navigation while browsing. This is a session-only change. Configure
+startup defaults in the same user `config.toml` as your theme:
+
+```toml
+[layout]
+navigation_width = 28 # percentage, 15–50
+navigation_side = "left" # left or right
+navigation_visible = true
+```
+
+Below 80 columns, only the focused pane is shown. Tab keeps both accessible.
+When navigation is hidden, Tab temporarily brings it into view; returning to content
+restores the full-width result. Restart to load config changes. Service profiles
+continue to control content and workflows, not pane geometry.
 
 ## Profiles are the application layer
 

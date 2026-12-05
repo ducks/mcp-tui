@@ -15,5 +15,6 @@ jobs:
       - run: python3 scripts/smoke-feedback.py
       - run: python3 scripts/smoke-forms.py
       - run: python3 scripts/smoke-theme.py
+      - run: python3 scripts/smoke-panes.py
       - run: python3 scripts/record-demo.py /tmp/mcp-tui-demo.cast
       - run: cargo build --locked --release

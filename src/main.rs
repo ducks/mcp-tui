@@ -257,7 +257,7 @@ async fn run() -> Result<()> {
         profile,
         policy,
         server.destination(),
-        settings.theme,
+        settings,
     )
     .await
 }

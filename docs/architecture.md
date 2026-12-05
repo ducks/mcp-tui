@@ -23,7 +23,11 @@ stdio subprocess / Streamable HTTP
 - `theme` (binary): one adapter translating appearance data into Ratatui styles.
 - `security`: user-owned permission policy, transport validation, terminal text.
 - `render`: conservative content conversion, explicit profile extraction.
-- `ui`: event handling, forms, consent, results and navigation history.
+- `ui/state`: application modes, cached results, selection, form state and permissions.
+- `ui/actions`: synchronous keyboard-driven state transitions.
+- `ui/keybindings`: pane shortcut mapping, applied only outside editing modes.
+- `ui/runtime`: terminal lifecycle, asynchronous connection/call handling and cancellation.
+- `ui/panes`: independent navigation, content, header/footer and layout rendering.
 
 Startup discovers capabilities but never calls tools. User navigation to an
 approved read executes it when its default/bound arguments validate. F2 opens the
@@ -103,4 +107,19 @@ bounded to 64 KiB. All terminal colors, selection styling and border shapes pass
 through the theme adapter. Service profiles cannot override user appearance.
 The UI holds resolved styles across reconnects and profile switches. The client,
 profile mappings and response extraction remain independent of appearance settings.
-Themes apply at startup; layout, focus and keybindings are separate future settings.
+Themes and pane layout apply at startup; custom keybindings remain future work.
+
+## Pane focus and layout
+
+Pane focus is independent of the current result mode. While viewing cached content,
+users can move navigation selection and return to the content selection without a
+request or history change. Explicit activation continues through the same schema
+validation and policy checks. Editors, forms and consent dialogs retain content
+focus, and pane shortcuts cannot dismiss or accept a confirmation.
+
+The layout module receives a rectangle and user layout settings, then assigns
+navigation/content rectangles. Width and left/right placement are independent of
+service profiles. A narrow or hidden-sidebar layout presents the focused pane at
+full width, so keyboard focus never targets a pane the user cannot see. F4 changes
+visibility for the session; it does not write configuration. Pane borders use the
+existing theme accent for focus and normal border color for inactive panes.
