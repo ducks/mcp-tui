@@ -6,3 +6,4 @@ pub mod profile;
 pub mod render;
 pub mod schema;
 pub mod security;
+pub mod settings;

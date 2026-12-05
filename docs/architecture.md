@@ -19,6 +19,8 @@ stdio subprocess / Streamable HTTP
 - `profile`: strict versioned TOML, explicit JSON Pointer mappings and actions.
 - `browse`: pure search/pagination argument transformations, without network access.
 - `config`: external profile discovery and destination-scoped switch policy.
+- `settings`: strict, versioned user appearance data with no terminal dependency.
+- `theme` (binary): one adapter translating appearance data into Ratatui styles.
 - `security`: user-owned permission policy, transport validation, terminal text.
 - `render`: conservative content conversion, explicit profile extraction.
 - `ui`: event handling, forms, consent, results and navigation history.
@@ -91,3 +93,14 @@ Unions, references, tuple arrays and schema compositions retain JSON editing.
 Raw editing within a child saves to that child, never directly to the server.
 Visual nesting is limited to 32 levels; raw JSON remains available beyond it.
 Container values are summarized in forms so nested values are not dumped inline.
+
+## Appearance boundary
+
+User settings load from `config.toml` beside the profile directory and permissions
+file, before connection or process launch. Missing files use the dark default;
+unknown fields, malformed colors and unsupported versions fail visibly. Reads are
+bounded to 64 KiB. All terminal colors, selection styling and border shapes pass
+through the theme adapter. Service profiles cannot override user appearance.
+The UI holds resolved styles across reconnects and profile switches. The client,
+profile mappings and response extraction remain independent of appearance settings.
+Themes apply at startup; layout, focus and keybindings are separate future settings.

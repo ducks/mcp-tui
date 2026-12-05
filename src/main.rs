@@ -1,3 +1,4 @@
+mod theme;
 mod ui;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -140,6 +141,7 @@ async fn main() {
 }
 async fn run() -> Result<()> {
     let cli = Cli::parse();
+    let settings = mcp_tui::settings::Settings::load(&config_dir().join("config.toml"))?;
     let mut policy = Policy {
         read_only: cli.read_only,
         approved_reads: cli.allow_read.into_iter().collect(),
@@ -249,5 +251,13 @@ async fn run() -> Result<()> {
     println!("Connecting and discovering capabilities…");
     let client = Client::connect(&server, &policy).await?;
     let catalog = client.discover().await?;
-    ui::run(client, catalog, profile, policy, server.destination()).await
+    ui::run(
+        client,
+        catalog,
+        profile,
+        policy,
+        server.destination(),
+        settings.theme,
+    )
+    .await
 }
